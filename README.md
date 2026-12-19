@@ -42,7 +42,7 @@ The repository is organized as two independent npm projects:
 ### Prerequisites
 
 - Node.js 20.19+ (or 22.12+) and npm
-- MongoDB is not required for this setup step; the connection string is an example for later modules.
+- A reachable MongoDB instance is required to start the backend.
 
 ### Install dependencies
 
@@ -59,7 +59,7 @@ npm install
 
 ### Environment files
 
-Copy `client/.env.example` to `client/.env` and `server/.env.example` to `server/.env` if you want to customize the local defaults. The backend loads `PORT` and `CLIENT_URL`; the frontend uses `VITE_API_URL`. Keep `.env` files private and do not commit them. Vite proxies `/api` to `http://localhost:5000` during development.
+The backend loads `PORT`, `CLIENT_URL`, and `MONGO_URI` from `server/.env`; set `MONGO_URI` to your MongoDB connection string. The API connects to MongoDB before it starts listening. The frontend uses `VITE_API_URL`. Keep `.env` files private and do not commit them. Vite proxies `/api` to `http://localhost:5000` during development.
 
 ### Run the applications
 
