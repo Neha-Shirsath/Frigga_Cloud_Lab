@@ -1,11 +1,18 @@
-const API_BASE_URL = import.meta.env.VITE_API_URL || '/api'
+import axios from 'axios'
 
-export async function getHealthStatus() {
-  const response = await fetch(`${API_BASE_URL}/health`)
+const api = axios.create({
+  baseURL: import.meta.env.VITE_API_URL || '/api',
+  headers: {
+    'Content-Type': 'application/json',
+  },
+})
 
-  if (!response.ok) {
-    throw new Error(`Health check failed with status ${response.status}`)
+api.interceptors.request.use((config) => {
+  const token = sessionStorage.getItem('teamsync_token')
+  if (token) {
+    config.headers.Authorization = `Bearer ${token}`
   }
+  return config
+})
 
-  return response.json()
-}
+export default api

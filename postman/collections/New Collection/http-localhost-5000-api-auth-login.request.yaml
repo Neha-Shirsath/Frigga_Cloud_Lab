@@ -1,0 +1,17 @@
+$kind: http-request
+name: "\thttp://localhost:5000/api/auth/login"
+description: ""
+url: "\thttp://localhost:5000/api/auth/login"
+method: POST
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: "{\r
+
+    \    \"email\": \"neha.test@gmail.com\",\r
+
+    \    \"password\": \"Neha@123\"\r
+
+    }"
+order: 1000
