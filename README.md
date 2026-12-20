@@ -34,7 +34,7 @@ The notification API is backend-only; the current frontend does not have a notif
 
 ## Technologies
 
-- **Frontend:** React, Vite, Tailwind CSS, React Router, Axios, Lucide React
+- **Frontend:** React, Vite, Tailwind CSS, React Router, Axios, Lucide React; Vitest and Testing Library for component tests
 - **Backend:** Node.js, Express, CommonJS
 - **Database:** MongoDB, Mongoose
 - **Authentication:** JWT and bcryptjs
@@ -57,7 +57,9 @@ flowchart LR
     Mongoose --> Mongo
 ```
 
-The API connects to MongoDB before it starts listening. The Vite proxy is for local development; a production deployment would need an API URL or reverse proxy configured for its hosting environment. No deployment is configured by this repository.
+The API connects to MongoDB before it starts listening. Transaction-dependent operations require a MongoDB replica set or supported sharded cluster; a standalone MongoDB server can connect successfully but cannot execute those operations. Local development should use a single-node replica set named `rs0`, initialized once with `mongosh --eval "rs.initiate()"`, and a connection URI containing `?replicaSet=rs0`. Configure an installed local `mongod` with the `rs0` replica-set name before starting it. MongoDB Atlas replica-set deployments are also supported. No MongoDB service is provisioned by this repository.
+
+If a transaction-dependent request reaches a standalone or otherwise incompatible deployment, the API returns HTTP 503 with code `TRANSACTION_SUPPORT_REQUIRED`; it does not fall back to non-transactional writes. The Vite proxy is for local development; a production deployment would need an API URL or reverse proxy configured for its hosting environment. No application deployment is configured by this repository.
 
 ## Dashboard summary
 
@@ -99,7 +101,7 @@ Protected API requests use the authenticated user ID from the JWT middleware. Te
 | Edit a comment | Only if the owner is its author | Only if the member is its author | Denied |
 | Delete a comment | Allowed | Allowed only for its author | Denied |
 
-Team creation is available to any authenticated account; the server makes that account the new team's owner. Removing the owner is prohibited. Task deletion requires current team access as well as creator or owner permission, so a former member cannot delete a task after removal. The Teams page already hides team-management controls from non-owners. Task-list delete controls are still visible to some members who cannot delete a particular task; the API rejects those requests, and aligning task-action visibility is the separate Module 8 UI task.
+Team creation is available to any authenticated account; the server makes that account the new team's owner. Removing the owner is prohibited. Task deletion requires current team access as well as creator or owner permission, so a former member cannot delete a task after removal. The task list shows create, edit, and assignment controls only to current team members and owners; delete controls are limited to task creators and team owners. The backend remains authoritative and rejects requests if membership or ownership changes while the page is open.
 
 ## Task and comment pagination
 
@@ -186,11 +188,11 @@ Copy `server/.env.example` to `server/.env`. The backend uses these environment 
 NODE_ENV=development
 PORT=5000
 CLIENT_URL=http://localhost:5173
-MONGO_URI=mongodb://127.0.0.1:27017/teamsync
+MONGO_URI=mongodb://127.0.0.1:27017/teamsync?replicaSet=rs0
 JWT_SECRET=replace-with-a-random-64-character-hex-value
 ```
 
-`MONGO_URI` and `JWT_SECRET` are required. `NODE_ENV` accepts `development`, `test`, or `production` and defaults to `development`. The MongoDB example uses a local MongoDB instance; replace it with a private `mongodb://` or `mongodb+srv://` URI when using another deployment. `JWT_SECRET` must be at least 32 bytes in development and test. In production, set `NODE_ENV=production` and use a 64-character hexadecimal secret generated from 32 random bytes, for example:
+`MONGO_URI` and `JWT_SECRET` are required. `NODE_ENV` accepts `development`, `test`, or `production` and defaults to `development`. The local MongoDB example uses a single-node replica set named `rs0`; replace it with a private replica-set or supported sharded-cluster `mongodb://` or `mongodb+srv://` URI when using another deployment. `JWT_SECRET` must be at least 32 bytes in development and test. In production, set `NODE_ENV=production` and use a 64-character hexadecimal secret generated from 32 random bytes, for example:
 
 ```powershell
 node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
@@ -199,6 +201,18 @@ node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
 The example JWT value is intentionally a placeholder and is rejected at startup. `PORT` and `CLIENT_URL` are optional; they default to `5000` and `http://localhost:5173`. `CLIENT_URL` must be an origin without a path. Startup validates configuration before connecting or listening, and MongoDB errors are logged without printing connection strings or secret values.
 
 Put real settings only in the ignored `server/.env`; never commit that file. The repository `.gitignore` excludes `.env` files while allowing `.env.example`.
+
+## MongoDB transaction requirements
+
+Transactions are used for these integrity-sensitive operations:
+
+- `DELETE /api/teams/:teamId` removes the team and its tasks, comments, and notifications together.
+- `DELETE /api/teams/:teamId/members/:memberId` removes the member and unassigns their tasks together.
+- `DELETE /api/tasks/:taskId` removes the task and its comments and task notifications together.
+
+The controllers use Mongoose `session.withTransaction()`, which commits on success and aborts on failure; each session is ended in a `finally` block. The transaction callbacks contain database operations only, so driver retries do not repeat external side effects. These operations intentionally do not fall back to separate writes. On unsupported deployments they return HTTP 503 with `TRANSACTION_SUPPORT_REQUIRED`. Other notification creation is best-effort and does not roll back its primary team/task/comment operation.
+
+For a local standalone `mongod`, configure replica-set name `rs0` (for example, launch it with `--replSet rs0`) and initialize it once with `mongosh --eval "rs.initiate()"`. Keep `?replicaSet=rs0` in `MONGO_URI`. A standalone server without this configuration can serve normal non-transactional APIs, but the three operations above will fail explicitly.
 
 The frontend example is `client/.env.example`:
 
@@ -257,13 +271,32 @@ npm start
 
 ## Validation commands
 
-Run from the relevant project directory:
+Run the backend and frontend automated suites from their respective directories:
 
 ```powershell
-# In client\
+Set-Location server
+npm test
+```
+
+```powershell
+Set-Location client
+npm test
 npm run lint
 npm run build
 ```
+
+The backend tests use `node:test` and send HTTP requests to an ephemeral local Express server. Unit/API tests stub Mongoose model methods and do not require MongoDB. Frontend component tests use Vitest, jsdom, and React Testing Library; they cover authentication forms and session expiry, protected routes, dashboard summaries and empty/error/loading states, and task CRUD controls, permissions, pagination, filtering, and API errors.
+
+The optional MongoDB integration workflow executes actual model queries, aggregation, transaction rollback, task/team deletion, and member removal with task unassignment. It is skipped unless `MONGODB_TEST_URI` is explicitly set, and it refuses any database name other than `teamsync_test`. The deployment must support transactions (a replica set or `mongos`):
+
+```powershell
+Set-Location server
+$env:MONGODB_TEST_URI = 'mongodb://127.0.0.1:27017/teamsync_test?replicaSet=rs0'
+npm run test:integration
+Remove-Item Env:MONGODB_TEST_URI
+```
+
+Use only a dedicated test database for this variable; integration records are cleaned up after each run. Tests never fall back to `MONGO_URI` or production configuration. The integration test checks the deployment topology before exercising transactions.
 
 ```powershell
 # In server\; syntax-check all backend JavaScript outside node_modules
@@ -275,15 +308,10 @@ Get-ChildItem -Recurse -Filter '*.js' |
   }
 ```
 
-```powershell
-# In server\
-npm test
-```
-
-The committed backend test suite covers authentication and privilege-escalation attempts, team/task/comment authorization, environment validation, dashboard summaries, and task/comment pagination using stubbed models, so it does not require MongoDB.
-
 ## Testing performed
 
+- Backend unit/API suite: 16 passed; optional real-MongoDB integration test skipped because `MONGODB_TEST_URI` was not configured.
+- Frontend component suite: 17 passed.
 - Frontend ESLint and production build both passed.
 - Backend JavaScript syntax checks pass.
 - The live health endpoint returned HTTP 200.
@@ -292,7 +320,7 @@ The committed backend test suite covers authentication and privilege-escalation 
 - Additional live regression checks passed for route-level authentication and JSON errors (8 checks), valid API routing with real MongoDB writes (18 checks), and atomically unassigning a removed member's tasks (17 checks).
 - Browser smoke tests against the running Vite frontend and live API registered and logged in temporary users, created and deleted a team, created a task, posted a comment, and confirmed dashboard counts reflected API data. The temporary accounts and related records were removed afterward.
 
-The API and browser workflows above were run directly and are not represented as automated tests. The committed backend test suite can be run with `npm test` from `server\`; it covers authentication and privilege escalation, team/task/comment authorization, environment validation, dashboard summaries, and task/comment pagination using stubbed models, but does not replace MongoDB integration or browser end-to-end tests.
+The historical live API and browser workflows above were run directly and are not represented as automated tests. The opt-in MongoDB test is the only committed test that exercises real queries and transactions; it was not run in this environment. The frontend suite is component-level and does not replace browser end-to-end testing.
 
 ## API endpoint summary
 
@@ -351,7 +379,6 @@ Code0 helped with implementation and debugging; it did not substitute for checki
 - The frontend does not include a notifications page.
 - The frontend comment section supports listing and adding comments; comment edit/delete are available through the API but are not exposed in the UI.
 - Adding a team member requires that user's ID; there is no user search or email lookup endpoint.
-- Task-list delete controls may be visible to members who are not permitted to delete a particular task; the backend remains authoritative and returns 403.
 - There is no separate project model or Kanban board in the current implementation.
-- There are no automated MongoDB-backed integration or browser end-to-end tests; the current backend tests use stubbed models.
+- The real-MongoDB integration test is opt-in and was not run in this environment; the default backend suite uses stubbed models. There are no automated browser end-to-end tests.
 - The production dependency audit found no advisories; the full backend audit reports two moderate `minimatch` findings through the development-only `nodemon` dependency.

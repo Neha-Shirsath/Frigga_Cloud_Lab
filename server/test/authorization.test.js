@@ -51,6 +51,9 @@ function makeQuery(value) {
     select() {
       return this
     },
+    sort() {
+      return this
+    },
     session() {
       return this
     },
@@ -66,14 +69,17 @@ test('team, task, and comment authorization uses authenticated identity and reso
     startSession: mongoose.startSession,
     userFindById: User.findById,
     userExists: User.exists,
+    teamFind: Team.find,
     teamFindById: Team.findById,
     teamCreate: Team.create,
     teamFindOneAndUpdate: Team.findOneAndUpdate,
     teamUpdateOne: Team.updateOne,
+    teamDeleteOne: Team.deleteOne,
     teamExists: Team.exists,
     taskFindById: Task.findById,
     taskCreate: Task.create,
     taskDeleteOne: Task.deleteOne,
+    taskDeleteMany: Task.deleteMany,
     taskUpdateMany: Task.updateMany,
     taskExists: Task.exists,
     commentFindById: Comment.findById,
@@ -133,6 +139,14 @@ test('team, task, and comment authorization uses authenticated identity and reso
     return makeQuery(user ? { _id: String(id), ...user } : null)
   }
   User.exists = async (filter) => users.has(String(filter._id))
+  Team.find = (filter) => {
+    const ownerFilter = filter.$or[0].owner.toString()
+    const memberFilter = filter.$or[1].members.toString()
+    return makeQuery([...teams.values()].filter((team) => (
+      team.owner.toString() === ownerFilter ||
+      team.members.some((memberId) => memberId.toString() === memberFilter)
+    )))
+  }
   Team.findById = (id) => makeQuery(teams.get(String(id)) || null)
   Team.exists = async (filter) => teams.has(String(filter._id))
   Team.create = async (values) => {
@@ -153,6 +167,9 @@ test('team, task, and comment authorization uses authenticated identity and reso
     team.members = team.members.filter((id) => id !== String(update.$pull.members))
     return { modifiedCount: 1 }
   }
+  Team.deleteOne = async (filter) => ({
+    deletedCount: teams.delete(String(filter._id)) ? 1 : 0,
+  })
   Task.findById = (id) => makeQuery(tasks.get(String(id)) || null)
   Task.create = async (values) => {
     created.task = makeDocument({ _id: '507f1f77bcf86cd799439098', ...values })
@@ -160,6 +177,7 @@ test('team, task, and comment authorization uses authenticated identity and reso
     return created.task
   }
   Task.deleteOne = async () => ({ deletedCount: 1 })
+  Task.deleteMany = async () => ({ deletedCount: 0 })
   Task.updateMany = async () => ({ modifiedCount: 1 })
   Task.exists = async (filter) => tasks.has(String(filter._id))
   Comment.findById = (id) => makeQuery(comments.get(String(id)) || null)
@@ -181,14 +199,17 @@ test('team, task, and comment authorization uses authenticated identity and reso
     mongoose.startSession = originals.startSession
     User.findById = originals.userFindById
     User.exists = originals.userExists
+    Team.find = originals.teamFind
     Team.findById = originals.teamFindById
     Team.create = originals.teamCreate
     Team.findOneAndUpdate = originals.teamFindOneAndUpdate
     Team.updateOne = originals.teamUpdateOne
+    Team.deleteOne = originals.teamDeleteOne
     Team.exists = originals.teamExists
     Task.findById = originals.taskFindById
     Task.create = originals.taskCreate
     Task.deleteOne = originals.taskDeleteOne
+    Task.deleteMany = originals.taskDeleteMany
     Task.updateMany = originals.taskUpdateMany
     Task.exists = originals.taskExists
     Comment.findById = originals.commentFindById
@@ -220,6 +241,17 @@ test('team, task, and comment authorization uses authenticated identity and reso
 
   const ownerUpdate = await request(ownerId, 'PATCH', `/api/teams/${teamId}`, { name: 'Renamed Team' })
   assert.equal(ownerUpdate.response.status, 200)
+  const ownerTeams = await request(ownerId, 'GET', '/api/teams')
+  assert.equal(ownerTeams.response.status, 200)
+  assert.ok(ownerTeams.body.teams.some((team) => team._id === teamId))
+  assert.ok(!ownerTeams.body.teams.some((team) => team._id === otherTeamId))
+  const memberTeamRead = await request(memberId, 'GET', `/api/teams/${teamId}`)
+  assert.equal(memberTeamRead.response.status, 200)
+  const nonMemberTeamRead = await request(memberId, 'GET', `/api/teams/${otherTeamId}`)
+  assert.equal(nonMemberTeamRead.response.status, 404)
+  const memberTeams = await request(memberId, 'GET', '/api/teams')
+  assert.equal(memberTeams.response.status, 200)
+  assert.ok(memberTeams.body.teams.some((team) => team._id === teamId))
   const memberTeamUpdate = await request(memberId, 'PATCH', `/api/teams/${teamId}`, { name: 'Unauthorized Rename' })
   assert.equal(memberTeamUpdate.response.status, 403)
   const globalAdminTeamUpdate = await request(adminId, 'PATCH', `/api/teams/${teamId}`, { name: 'Admin Rename' })
@@ -267,6 +299,11 @@ test('team, task, and comment authorization uses authenticated identity and reso
   assert.equal('role' in created.task, false)
   const memberTaskUpdate = await request(memberId, 'PATCH', `/api/tasks/${memberTaskId}`, { title: 'Member edit' })
   assert.equal(memberTaskUpdate.response.status, 200)
+  const memberTaskRead = await request(memberId, 'GET', `/api/tasks/${memberTaskId}`)
+  assert.equal(memberTaskRead.response.status, 200)
+  assert.equal(memberTaskRead.body.task._id, memberTaskId)
+  const missingTaskRead = await request(memberId, 'GET', '/api/tasks/507f1f77bcf86cd799439099')
+  assert.equal(missingTaskRead.response.status, 404)
   const spoofedTaskUpdate = await request(memberId, 'PATCH', `/api/tasks/${memberTaskId}`, { createdBy: ownerId })
   assert.equal(spoofedTaskUpdate.response.status, 400)
   const outsiderTaskUpdate = await request(adminId, 'PATCH', `/api/tasks/${memberTaskId}`, { title: 'Outsider edit' })
@@ -312,6 +349,16 @@ test('team, task, and comment authorization uses authenticated identity and reso
   assert.equal(otherMemberCommentUpdate.response.status, 403)
   const otherMemberCommentDelete = await request(secondMemberId, 'DELETE', `/api/comments/${memberCommentId}`)
   assert.equal(otherMemberCommentDelete.response.status, 403)
+  const authorCommentDelete = await request(secondMemberId, 'DELETE', `/api/comments/${secondMemberCommentId}`)
+  assert.equal(authorCommentDelete.response.status, 200)
   const ownerCommentDelete = await request(ownerId, 'DELETE', `/api/comments/${memberCommentId}`)
   assert.equal(ownerCommentDelete.response.status, 200)
+  const invalidCommentTask = await request(memberId, 'GET', '/api/tasks/not-an-object-id/comments')
+  assert.equal(invalidCommentTask.response.status, 400)
+  const missingCommentTask = await request(memberId, 'GET', '/api/tasks/507f1f77bcf86cd799439099/comments')
+  assert.equal(missingCommentTask.response.status, 404)
+
+  const ownerDeleteTeam = await request(ownerId, 'DELETE', `/api/teams/${teamId}`)
+  assert.equal(ownerDeleteTeam.response.status, 200)
+  assert.equal(teams.has(teamId), false)
 })

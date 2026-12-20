@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { Button, ErrorNotice, Field, SelectField, TextAreaField } from './ui'
 import { getErrorMessage } from '../utils/data'
 
@@ -20,6 +20,7 @@ export default function TaskForm({ task, onSubmit, onCancel }) {
   })
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
+  const submittingRef = useRef(false)
 
   function update(field, value) {
     setValues((current) => ({ ...current, [field]: value }))
@@ -27,11 +28,13 @@ export default function TaskForm({ task, onSubmit, onCancel }) {
 
   async function submit(event) {
     event.preventDefault()
+    if (submittingRef.current) return
     if (!values.title.trim()) {
       setError('Task title is required.')
       return
     }
 
+    submittingRef.current = true
     setSaving(true)
     setError('')
     try {
@@ -45,6 +48,7 @@ export default function TaskForm({ task, onSubmit, onCancel }) {
     } catch (requestError) {
       setError(getErrorMessage(requestError, 'Could not save this task.'))
     } finally {
+      submittingRef.current = false
       setSaving(false)
     }
   }

@@ -295,6 +295,7 @@ test('task and comment listings paginate/filter/sort in queries while preserving
 
   const commentPath = `/api/tasks/${tasks[0]._id}/comments`
   const commentFirstPage = await get(`${commentPath}?page=1&limit=2`)
+  assert.equal(commentFirstPage.response.status, 200)
   assert.deepEqual(commentFirstPage.body.data.map((comment) => comment.content), ['First comment', 'Bravo update'])
   const commentMiddlePage = await get(`${commentPath}?page=2&limit=2`)
   assert.deepEqual(commentMiddlePage.body.data.map((comment) => comment.content), ['Third note', 'Fourth update'])
@@ -331,13 +332,27 @@ test('task and comment listings paginate/filter/sort in queries while preserving
   const forbiddenComments = await get(`/api/tasks/${otherTaskId}/comments?page=1&limit=2`)
   assert.equal(forbiddenComments.response.status, 403)
   assert.equal(queryCalls.commentFind.length, commentQueryCountBeforeForbiddenRequest)
+  const invalidCommentTaskId = await get('/api/tasks/not-an-object-id/comments')
+  assert.equal(invalidCommentTaskId.response.status, 400)
+  const missingCommentTask = await get('/api/tasks/507f1f77bcf86cd799439099/comments')
+  assert.equal(missingCommentTask.response.status, 404)
 
   const createdTask = await send('POST', taskPath, { title: 'New task' })
   assert.equal(createdTask.response.status, 201)
+  const invalidTask = await send('POST', taskPath, { title: '   ' })
+  assert.equal(invalidTask.response.status, 400)
   const updatedTask = await send('PATCH', `/api/tasks/${tasks[0]._id}`, { title: 'Updated Alpha' })
   assert.equal(updatedTask.response.status, 200)
   assert.equal(updatedTask.body.task.title, 'Updated Alpha')
   const createdComment = await send('POST', commentPath, { content: 'New comment' })
   assert.equal(createdComment.response.status, 201)
   assert.equal(createdComment.body.comment.content, 'New comment')
+  const invalidComment = await send('POST', commentPath, { content: '   ' })
+  assert.equal(invalidComment.response.status, 400)
+  const missingCommentTaskCreate = await send(
+    'POST',
+    '/api/tasks/507f1f77bcf86cd799439099/comments',
+    { content: 'Comment with a missing task' },
+  )
+  assert.equal(missingCommentTaskCreate.response.status, 404)
 })

@@ -5,6 +5,7 @@ const Task = require('../models/Task')
 const Team = require('../models/Team')
 const User = require('../models/User')
 const { createNotification } = require('../services/notification.service')
+const { isTransactionUnsupportedError, TRANSACTION_SUPPORT_MESSAGE } = require('../utils/transaction')
 const { isValidObjectId } = require('../utils/validation')
 
 const MAX_TEAM_NAME_LENGTH = 100
@@ -22,7 +23,16 @@ function includesMember(team, userId) {
   return team.members.some((memberId) => memberId.toString() === userId)
 }
 
-function sendDatabaseError(res, error, action) {
+function sendDatabaseError(res, error, action, transactionRequired = false) {
+  if (transactionRequired && isTransactionUnsupportedError(error)) {
+    console.error(`Team ${action} failed. MongoDB transaction support is unavailable.`, error.name)
+    return res.status(503).json({
+      success: false,
+      code: 'TRANSACTION_SUPPORT_REQUIRED',
+      message: TRANSACTION_SUPPORT_MESSAGE,
+    })
+  }
+
   console.error(`Team ${action} failed.`, error.name)
 
   if (error.name === 'ValidationError' || error.name === 'CastError') {
@@ -208,7 +218,7 @@ async function deleteTeam(req, res) {
       deletionResult = result.deletedCount === 1 ? 'deleted' : 'missing'
     })
   } catch (error) {
-    return sendDatabaseError(res, error, 'delete')
+    return sendDatabaseError(res, error, 'delete', true)
   } finally {
     if (session) await session.endSession()
   }
@@ -330,7 +340,7 @@ async function removeTeamMember(req, res) {
       removalResult = updatedTeam ? 'removed' : 'missing'
     })
   } catch (error) {
-    return sendDatabaseError(res, error, 'remove member from')
+    return sendDatabaseError(res, error, 'remove member from', true)
   } finally {
     if (session) await session.endSession()
   }

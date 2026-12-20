@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { ArrowUpRight, CheckSquare2, Edit3, Plus, Trash2 } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { Button, EmptyState, ErrorNotice, LoadingState, Modal, PageHeader, PaginationControls, RetryState, SelectField, StatusBadge } from '../components/ui'
 import TaskForm from '../components/TaskForm'
+import { useAuth } from '../context/AuthContext'
 import api from '../services/api'
 import { formatDate, getErrorMessage, getId } from '../utils/data'
 
@@ -15,6 +16,7 @@ export default function TasksPage() {
   const [error, setError] = useState('')
   const [teamLoadError, setTeamLoadError] = useState('')
   const [taskLoadError, setTaskLoadError] = useState('')
+  const [success, setSuccess] = useState('')
   const [loadedTeamId, setLoadedTeamId] = useState('')
   const [teamReloadKey, setTeamReloadKey] = useState(0)
   const [taskReloadKey, setTaskReloadKey] = useState(0)
@@ -25,6 +27,12 @@ export default function TasksPage() {
   const [formTask, setFormTask] = useState(null)
   const [formOpen, setFormOpen] = useState(false)
   const [saving, setSaving] = useState(false)
+  const [assigningTaskIds, setAssigningTaskIds] = useState(() => new Set())
+  const [deletingTaskIds, setDeletingTaskIds] = useState(() => new Set())
+  const savingRef = useRef(false)
+  const assigningTaskIdsRef = useRef(new Set())
+  const deletingTaskIdsRef = useRef(new Set())
+  const { user } = useAuth()
 
   useEffect(() => {
     let active = true
@@ -34,7 +42,11 @@ export default function TasksPage() {
         if (active) {
           const nextTeams = data.teams || []
           setTeams(nextTeams)
-          setTeamId((current) => current || (nextTeams[0] ? getId(nextTeams[0]) : ''))
+          setTeamId((current) => (
+            nextTeams.some((team) => getId(team) === current)
+              ? current
+              : (nextTeams[0] ? getId(nextTeams[0]) : '')
+          ))
         }
       } catch (requestError) {
         if (active) setTeamLoadError(getErrorMessage(requestError, 'Could not load teams.'))
@@ -77,7 +89,12 @@ export default function TasksPage() {
           }
         }
       } catch (requestError) {
-        if (active) setTaskLoadError(getErrorMessage(requestError, 'Could not load tasks.'))
+        if (active) {
+          setTaskLoadError(getErrorMessage(requestError, 'Could not load tasks.'))
+          if (requestError.response?.status === 403) {
+            setTeamReloadKey((current) => current + 1)
+          }
+        }
       } finally {
         if (active) setLoadingTasks(false)
       }
@@ -87,13 +104,31 @@ export default function TasksPage() {
   }, [teamId, taskReloadKey, filter, page, sort])
 
   const activeTeam = teams.find((team) => getId(team) === teamId)
+  const currentUserId = getId(user)
+  const isTeamOwner = Boolean(activeTeam && currentUserId && getId(activeTeam.owner) === currentUserId)
+  const isCurrentTeamMember = Boolean(activeTeam && currentUserId &&
+    (activeTeam.members || []).some((member) => getId(member) === currentUserId))
+  const canManageTasks = Boolean(activeTeam && (isTeamOwner || isCurrentTeamMember))
+  const assignableMembers = activeTeam
+    ? [activeTeam.owner, ...(activeTeam.members || [])].filter((member, index, list) => (
+      getId(member) && list.findIndex((candidate) => getId(candidate) === getId(member)) === index
+    ))
+    : []
   const currentTasks = loadedTeamId === teamId ? tasks : []
   const visiblePagination = loadedTeamId === teamId
     ? pagination
     : { currentPage: page, totalPages: 0, totalItems: 0 }
 
   async function saveTask(values) {
+    if (savingRef.current) return
+    if (!canManageTasks) {
+      throw new Error('You must be a current team member to create or edit tasks.')
+    }
+
+    savingRef.current = true
     setSaving(true)
+    setError('')
+    setSuccess('')
     try {
       if (formTask) {
         await api.patch(`/tasks/${getId(formTask)}`, values)
@@ -104,39 +139,98 @@ export default function TasksPage() {
       setFormTask(null)
       if (!formTask) setPage(1)
       setTaskReloadKey((current) => current + 1)
+      setSuccess(formTask ? 'Task updated successfully.' : 'Task created successfully.')
+    } catch (requestError) {
+      if (requestError.response?.status === 403) {
+        setTeamReloadKey((current) => current + 1)
+      }
+      throw requestError
     } finally {
+      savingRef.current = false
       setSaving(false)
     }
   }
 
+  function setTaskPending(ref, setState, taskId, pending) {
+    const next = new Set(ref.current)
+    if (pending) {
+      next.add(taskId)
+    } else {
+      next.delete(taskId)
+    }
+    ref.current = next
+    setState(next)
+  }
+
   async function assignTask(task, assignedTo) {
     if (!assignedTo) return
+    if (!canManageTasks) {
+      setError('You must be a current team member to assign tasks.')
+      return
+    }
+    const taskId = getId(task)
+    if (assigningTaskIdsRef.current.has(taskId)) return
+
     setError('')
+    setSuccess('')
+    setTaskPending(assigningTaskIdsRef, setAssigningTaskIds, taskId, true)
     try {
-      const { data } = await api.patch(`/tasks/${getId(task)}/assign`, { assignedTo })
-      setTasks((current) => current.map((item) => getId(item) === getId(task) ? data.task : item))
+      const { data } = await api.patch(`/tasks/${taskId}/assign`, { assignedTo })
+      setTasks((current) => current.map((item) => getId(item) === taskId ? data.task : item))
+      const assignedMember = assignableMembers.find((member) => getId(member) === assignedTo)
+      setSuccess(assignedMember
+        ? `${task.title} assigned to ${assignedMember.name || assignedMember.email || 'team member'}.`
+        : `${task.title} assignment updated.`)
     } catch (requestError) {
       setError(getErrorMessage(requestError, 'Could not assign this task.'))
+      if (requestError.response?.status === 403) {
+        setTeamReloadKey((current) => current + 1)
+      }
+    } finally {
+      setTaskPending(assigningTaskIdsRef, setAssigningTaskIds, taskId, false)
     }
   }
 
   async function deleteTask(task) {
+    const taskId = getId(task)
+    const canDelete = isTeamOwner ||
+      (isCurrentTeamMember && getId(task.createdBy) === currentUserId)
+    if (!canDelete) {
+      setError('Only the task creator or team owner can delete this task.')
+      return
+    }
+    if (deletingTaskIdsRef.current.has(taskId)) return
     if (!window.confirm(`Delete "${task.title}"? This cannot be undone.`)) return
+
     setError('')
+    setSuccess('')
+    setTaskPending(deletingTaskIdsRef, setDeletingTaskIds, taskId, true)
     try {
-      await api.delete(`/tasks/${getId(task)}`)
+      await api.delete(`/tasks/${taskId}`)
       setTaskReloadKey((current) => current + 1)
+      setSuccess(`"${task.title}" was deleted.`)
     } catch (requestError) {
       setError(getErrorMessage(requestError, 'Could not delete this task.'))
+      if (requestError.response?.status === 403) {
+        setTeamReloadKey((current) => current + 1)
+      }
+    } finally {
+      setTaskPending(deletingTaskIdsRef, setDeletingTaskIds, taskId, false)
     }
   }
 
   function startCreate() {
+    if (!canManageTasks) return
+    setError('')
+    setSuccess('')
     setFormTask(null)
     setFormOpen(true)
   }
 
   function startEdit(task) {
+    if (!canManageTasks) return
+    setError('')
+    setSuccess('')
     setFormTask(task)
     setFormOpen(true)
   }
@@ -155,11 +249,12 @@ export default function TasksPage() {
             }}>
               {teams.length ? teams.map((team) => <option key={getId(team)} value={getId(team)}>{team.name}</option>) : <option value="">No teams</option>}
             </SelectField>
-            <Button onClick={startCreate} disabled={!teamId}><Plus size={16} /> New task</Button>
+            {canManageTasks && <Button onClick={startCreate}><Plus size={16} /> New task</Button>}
           </>
         }
       />
       <ErrorNotice message={error} onDismiss={() => setError('')} />
+      {success && <p className="mb-5 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800" role="status">{success}</p>}
 
       {loadingTeams ? <LoadingState label="Loading your teams..." /> : teamLoadError ? (
         <RetryState
@@ -230,27 +325,43 @@ export default function TasksPage() {
                     </div>
                     <div className="hidden lg:block"><StatusBadge status={task.status} /><span className="ml-1.5"><StatusBadge status={task.priority} /></span></div>
                     <div className="flex items-center gap-2">
-                      <select
-                        aria-label={`Assign ${task.title}`}
-                        value={getId(task.assignedTo)}
-                        onChange={(event) => assignTask(task, event.target.value)}
-                        className="max-w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs text-slate-600 outline-none focus:border-indigo-400"
-                      >
-                        <option value="" disabled>{task.assignedTo ? 'Select member' : 'Unassigned'}</option>
-                        {(activeTeam?.members || []).map((member) => <option key={getId(member)} value={getId(member)}>{member.name || member.email}</option>)}
-                      </select>
+                      {canManageTasks ? (
+                        <select
+                          aria-label={`Assign ${task.title}`}
+                          value={getId(task.assignedTo)}
+                          onChange={(event) => assignTask(task, event.target.value)}
+                          disabled={assigningTaskIds.has(getId(task))}
+                          className="max-w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs text-slate-600 outline-none focus:border-indigo-400 disabled:cursor-wait disabled:opacity-60"
+                        >
+                          <option value="" disabled>{assigningTaskIds.has(getId(task)) ? 'Assigning...' : task.assignedTo ? 'Select member' : 'Unassigned'}</option>
+                          {assignableMembers.map((member) => <option key={getId(member)} value={getId(member)}>{member.name || member.email || 'Team member'}</option>)}
+                        </select>
+                      ) : (
+                        <span className="text-xs text-slate-500">{task.assignedTo?.name || 'Unassigned'}</span>
+                      )}
                     </div>
                     <span className="text-xs text-slate-500"><span className="mr-2 text-slate-400 lg:hidden">Due</span>{formatDate(task.dueDate)}</span>
-                    <div className="flex justify-end gap-1">
-                      <button onClick={() => startEdit(task)} className="rounded-lg p-2 text-slate-400 transition hover:bg-indigo-50 hover:text-indigo-600" aria-label={`Edit ${task.title}`}><Edit3 size={16} /></button>
-                      <button onClick={() => deleteTask(task)} className="rounded-lg p-2 text-slate-400 transition hover:bg-rose-50 hover:text-rose-600" aria-label={`Delete ${task.title}`}><Trash2 size={16} /></button>
-                    </div>
+                    {(canManageTasks || isTeamOwner || (isCurrentTeamMember && getId(task.createdBy) === currentUserId)) && (
+                      <div className="flex justify-end gap-1">
+                        {canManageTasks && <button onClick={() => startEdit(task)} className="rounded-lg p-2 text-slate-400 transition hover:bg-indigo-50 hover:text-indigo-600" aria-label={`Edit ${task.title}`}><Edit3 size={16} /></button>}
+                        {(isTeamOwner || (isCurrentTeamMember && getId(task.createdBy) === currentUserId)) && (
+                          <button
+                            onClick={() => deleteTask(task)}
+                            disabled={deletingTaskIds.has(getId(task))}
+                            className="rounded-lg p-2 text-slate-400 transition hover:bg-rose-50 hover:text-rose-600 disabled:cursor-wait disabled:opacity-50"
+                            aria-label={deletingTaskIds.has(getId(task)) ? `Deleting ${task.title}` : `Delete ${task.title}`}
+                          >
+                            <Trash2 size={16} />
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </article>
                 ))}
               </div>
             </div>
           ) : (
-            <EmptyState icon={CheckSquare2} title={filter === 'all' ? 'No tasks in this team yet' : `No ${filter.replace('-', ' ')} tasks`} description={filter === 'all' ? 'Create a task to give your team a clear next step.' : 'Try a different status filter or add a new task.'} action={filter === 'all' && <Button onClick={startCreate}><Plus size={16} /> Create first task</Button>} />
+            <EmptyState icon={CheckSquare2} title={filter === 'all' ? 'No tasks in this team yet' : `No ${filter.replace('-', ' ')} tasks`} description={filter === 'all' ? 'Create a task to give your team a clear next step.' : 'Try a different status filter or add a new task.'} action={filter === 'all' && canManageTasks && <Button onClick={startCreate}><Plus size={16} /> Create first task</Button>} />
           )}
           {!loadingTasks && !taskLoadError && (
             <PaginationControls
