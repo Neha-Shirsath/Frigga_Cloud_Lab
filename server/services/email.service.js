@@ -68,7 +68,33 @@ function createEmailService({ mailer = nodemailer, environment = process.env } =
     })
   }
 
-  return { isConfigured, sendEmailVerificationEmail, sendPasswordResetEmail }
+  async function sendTeamInvitationEmail({
+    to,
+    teamName,
+    inviterName,
+    invitationUrl,
+    expiresAt,
+  }) {
+    const configuration = getConfiguration()
+    await getTransport(configuration).sendMail({
+      from: configuration.from,
+      to,
+      subject: `Invitation to join ${teamName} on TeamSync`,
+      text: [
+        `${inviterName} invited you to join the TeamSync team "${teamName}".`,
+        `Accept or reject the invitation here: ${invitationUrl}`,
+        `This invitation expires at ${expiresAt.toISOString()}.`,
+        'If you were not expecting this invitation, you can ignore this email.',
+      ].join('\n\n'),
+    })
+  }
+
+  return {
+    isConfigured,
+    sendEmailVerificationEmail,
+    sendPasswordResetEmail,
+    sendTeamInvitationEmail,
+  }
 }
 
 module.exports = { ...createEmailService(), createEmailService }

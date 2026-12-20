@@ -1,9 +1,10 @@
-import { Navigate, Route, Routes } from 'react-router-dom'
+import { Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import { useAuth } from './context/AuthContext'
 import AppShell from './components/AppShell'
 import { LoadingState, RetryState } from './components/ui'
 import DashboardPage from './pages/DashboardPage'
 import ForgotPasswordPage from './pages/ForgotPasswordPage'
+import InvitationsPage from './pages/InvitationsPage'
 import LoginPage from './pages/LoginPage'
 import RegisterPage from './pages/RegisterPage'
 import ResetPasswordPage from './pages/ResetPasswordPage'
@@ -15,13 +16,21 @@ import TeamsPage from './pages/TeamsPage'
 
 function ProtectedRoute({ children }) {
   const { token, authLoading, authCheckError, sessionExpired, retryAuthCheck } = useAuth()
+  const location = useLocation()
   if (authLoading) return <LoadingState label="Checking your session..." />
   if (authCheckError) {
     return <RetryState title="Your session could not be verified" message={authCheckError} onRetry={retryAuthCheck} />
   }
   return token
     ? children
-    : <Navigate to="/login" replace state={sessionExpired ? { sessionExpired: true } : undefined} />
+    : <Navigate
+      to="/login"
+      replace
+      state={{
+        ...(sessionExpired ? { sessionExpired: true } : {}),
+        from: { pathname: location.pathname, search: location.search, hash: location.hash },
+      }}
+    />
 }
 
 function GuestRoute({ children }) {
@@ -48,6 +57,7 @@ function App() {
         <Route index element={<Navigate to="/dashboard" replace />} />
         <Route path="/dashboard" element={<DashboardPage />} />
         <Route path="/teams" element={<TeamsPage />} />
+        <Route path="/invitations/:invitationId?" element={<InvitationsPage />} />
         <Route path="/tasks" element={<TasksPage />} />
         <Route path="/settings" element={<SettingsPage />} />
         <Route path="/tasks/:taskId" element={<TaskDetailsPage />} />

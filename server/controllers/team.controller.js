@@ -1,5 +1,6 @@
 const mongoose = require('mongoose')
 const Comment = require('../models/Comment')
+const Invitation = require('../models/Invitation')
 const Notification = require('../models/Notification')
 const Task = require('../models/Task')
 const Team = require('../models/Team')
@@ -212,6 +213,7 @@ async function deleteTeam(req, res) {
       }
 
       await Comment.deleteMany({ team: team._id }, { session })
+      await Invitation.deleteMany({ team: team._id }, { session })
       await Task.deleteMany({ team: team._id }, { session })
       await Notification.deleteMany({ team: team._id }, { session })
       const result = await Team.deleteOne({ _id: team._id }, { session })

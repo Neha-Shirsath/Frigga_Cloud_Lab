@@ -6,6 +6,7 @@ import {
   LayoutDashboard,
   LogOut,
   KeyRound,
+  Mail,
   Menu,
   UsersRound,
   X,
@@ -16,6 +17,7 @@ import { initials } from '../utils/data'
 const links = [
   { to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
   { to: '/teams', label: 'Teams', icon: UsersRound },
+  { to: '/invitations', label: 'Invitations', icon: Mail },
   { to: '/tasks', label: 'Tasks', icon: CheckSquare2 },
   { to: '/settings', label: 'Settings', icon: KeyRound },
 ]

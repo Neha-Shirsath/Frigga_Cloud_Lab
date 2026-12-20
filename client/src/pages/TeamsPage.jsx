@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
-import { ArrowUpRight, Edit3, Plus, Trash2, UserPlus, UsersRound, X } from 'lucide-react'
-import { Button, EmptyState, ErrorNotice, Field, LoadingState, Modal, PageHeader, RetryState, TextAreaField } from '../components/ui'
+import { ArrowUpRight, Edit3, Mail, Plus, Search, Trash2, UserPlus, UsersRound, X } from 'lucide-react'
+import { Button, EmptyState, ErrorNotice, Field, LoadingState, Modal, PageHeader, PaginationControls, RetryState, TextAreaField } from '../components/ui'
 import { useAuth } from '../context/AuthContext'
 import api from '../services/api'
 import { getErrorMessage, getId, initials } from '../utils/data'
@@ -27,7 +27,18 @@ export default function TeamsPage() {
   const [teamEditBusy, setTeamEditBusy] = useState(false)
   const [teamDeleteError, setTeamDeleteError] = useState('')
   const [teamDeleteBusy, setTeamDeleteBusy] = useState(false)
-  const [memberId, setMemberId] = useState('')
+  const [searchTerm, setSearchTerm] = useState('')
+  const [searchResults, setSearchResults] = useState([])
+  const [searchPagination, setSearchPagination] = useState(null)
+  const [searchPage, setSearchPage] = useState(1)
+  const [searchLoading, setSearchLoading] = useState(false)
+  const [searchError, setSearchError] = useState('')
+  const [inviteBusyId, setInviteBusyId] = useState('')
+  const [inviteMessage, setInviteMessage] = useState('')
+  const [teamInvitations, setTeamInvitations] = useState([])
+  const [invitationsLoading, setInvitationsLoading] = useState(false)
+  const [invitationError, setInvitationError] = useState('')
+  const [cancelingInvitationId, setCancelingInvitationId] = useState('')
   const [memberError, setMemberError] = useState('')
   const [memberBusy, setMemberBusy] = useState(false)
 
@@ -78,12 +89,92 @@ export default function TeamsPage() {
   async function openTeam(teamId) {
     setMemberError('')
     setTeamDeleteError('')
+    setSearchTerm('')
+    setSearchResults([])
+    setSearchPagination(null)
+    setInviteMessage('')
     try {
       const { data } = await api.get(`/teams/${teamId}`)
       setActiveTeam(data.team)
       setEditingTeam(false)
+      if (getId(data.team.owner) === getId(user)) {
+        await loadTeamInvitations(teamId)
+      } else {
+        setTeamInvitations([])
+      }
     } catch (requestError) {
       setError(getErrorMessage(requestError, 'Could not load team details.'))
+    }
+  }
+
+  async function loadTeamInvitations(teamId) {
+    setInvitationsLoading(true)
+    setInvitationError('')
+    try {
+      const { data } = await api.get(`/teams/${teamId}/invitations`)
+      setTeamInvitations(data.invitations || [])
+    } catch (requestError) {
+      setInvitationError(getErrorMessage(requestError, 'Could not load pending invitations.'))
+    } finally {
+      setInvitationsLoading(false)
+    }
+  }
+
+  async function searchUsers(event, page = 1) {
+    event?.preventDefault()
+    const query = searchTerm.trim()
+    if (query.length < 2) {
+      setSearchError('Enter at least two characters to search.')
+      setSearchResults([])
+      setSearchPagination(null)
+      return
+    }
+
+    setSearchLoading(true)
+    setSearchError('')
+    setInviteMessage('')
+    try {
+      const { data } = await api.get(
+        `/users/teams/${getId(activeTeam)}/search?q=${encodeURIComponent(query)}&page=${page}&limit=10`,
+      )
+      setSearchResults(data.data || [])
+      setSearchPagination(data)
+      setSearchPage(page)
+    } catch (requestError) {
+      setSearchError(getErrorMessage(requestError, 'Could not search for users.'))
+      setSearchResults([])
+      setSearchPagination(null)
+    } finally {
+      setSearchLoading(false)
+    }
+  }
+
+  async function inviteUser(invitee) {
+    setInviteBusyId(invitee.id)
+    setSearchError('')
+    setInviteMessage('')
+    try {
+      await api.post(`/teams/${getId(activeTeam)}/invitations`, { email: invitee.email })
+      setInviteMessage(`Invitation sent to ${invitee.email}.`)
+      setSearchResults((current) => current.filter((candidate) => candidate.id !== invitee.id))
+      await loadTeamInvitations(getId(activeTeam))
+    } catch (requestError) {
+      setSearchError(getErrorMessage(requestError, 'Could not send this invitation.'))
+    } finally {
+      setInviteBusyId('')
+    }
+  }
+
+  async function cancelInvitation(invitationId) {
+    setCancelingInvitationId(invitationId)
+    setInvitationError('')
+    try {
+      await api.delete(`/teams/${getId(activeTeam)}/invitations/${invitationId}`)
+      setTeamInvitations((current) => current.filter((invitation) => invitation.id !== invitationId))
+    } catch (requestError) {
+      setInvitationError(getErrorMessage(requestError, 'Could not cancel this invitation.'))
+    } finally {
+      setCancelingInvitationId('')
     }
   }
 
@@ -118,7 +209,7 @@ export default function TeamsPage() {
   async function deleteTeam() {
     if (!activeTeam) return
     const teamId = getId(activeTeam)
-    if (!window.confirm(`Delete "${activeTeam.name}" and all of its tasks, comments, and notifications? This cannot be undone.`)) return
+    if (!window.confirm(`Delete "${activeTeam.name}" and all of its tasks, comments, invitations, and notifications? This cannot be undone.`)) return
 
     setTeamDeleteBusy(true)
     setTeamDeleteError('')
@@ -130,22 +221,6 @@ export default function TeamsPage() {
       setTeamDeleteError(getErrorMessage(requestError, 'Could not delete this team.'))
     } finally {
       setTeamDeleteBusy(false)
-    }
-  }
-
-  async function addMember(event) {
-    event.preventDefault()
-    setMemberBusy(true)
-    setMemberError('')
-    try {
-      const { data } = await api.post(`/teams/${getId(activeTeam)}/members`, { userId: memberId.trim() })
-      setActiveTeam(data.team)
-      setMemberId('')
-      await loadTeams()
-    } catch (requestError) {
-      setMemberError(getErrorMessage(requestError, 'Could not add this member.'))
-    } finally {
-      setMemberBusy(false)
     }
   }
 
@@ -256,6 +331,7 @@ export default function TeamsPage() {
             <>
           <ErrorNotice message={teamDeleteError} onDismiss={() => setTeamDeleteError('')} />
           <ErrorNotice message={memberError} onDismiss={() => setMemberError('')} />
+          <ErrorNotice message={invitationError} onDismiss={() => setInvitationError('')} />
           {getId(activeTeam.owner) === getId(user) && (
             <div className="mb-4 flex flex-wrap justify-end gap-2">
               <Button variant="secondary" onClick={startEditingTeam}><Edit3 size={15} /> Edit details</Button>
@@ -288,14 +364,91 @@ export default function TeamsPage() {
               )
             })}
           </div>
-          {getId(activeTeam.owner) === getId(user) && <form onSubmit={addMember} className="mt-5 rounded-xl border border-indigo-100 bg-indigo-50/50 p-4">
-            <div className="mb-3 flex items-center gap-2 text-sm font-semibold text-slate-800"><UserPlus size={16} className="text-indigo-600" /> Add a member</div>
-            <p className="mb-3 text-xs leading-5 text-slate-500">Enter the registered user&apos;s ID. The backend currently has no user directory or email lookup endpoint.</p>
-            <div className="flex flex-col gap-2 sm:flex-row">
-              <Field aria-label="User ID" placeholder="Paste user ID" value={memberId} onChange={(event) => setMemberId(event.target.value)} className="flex-1" required />
-              <Button type="submit" disabled={memberBusy || !memberId.trim()}>{memberBusy ? 'Working...' : 'Add member'}</Button>
-            </div>
-          </form>}
+          {getId(activeTeam.owner) === getId(user) && (
+            <section className="mt-5 space-y-5 rounded-xl border border-indigo-100 bg-indigo-50/50 p-4">
+              <div>
+                <div className="mb-1 flex items-center gap-2 text-sm font-semibold text-slate-800">
+                  <UserPlus size={16} className="text-indigo-600" /> Invite a team member
+                </div>
+                <p className="mb-3 text-xs leading-5 text-slate-500">
+                  Search verified TeamSync users by name or email. They will receive an invitation by email.
+                </p>
+                <form onSubmit={searchUsers} className="flex flex-col gap-2 sm:flex-row">
+                  <Field
+                    aria-label="Search users by name or email"
+                    placeholder="Name or email"
+                    value={searchTerm}
+                    onChange={(event) => setSearchTerm(event.target.value)}
+                    className="flex-1"
+                    minLength={2}
+                  />
+                  <Button type="submit" disabled={searchLoading || searchTerm.trim().length < 2}>
+                    <Search size={15} /> {searchLoading ? 'Searching...' : 'Search'}
+                  </Button>
+                </form>
+                <ErrorNotice message={searchError} onDismiss={() => setSearchError('')} />
+                {inviteMessage && <p className="mt-3 text-sm text-emerald-700" role="status">{inviteMessage}</p>}
+                {searchLoading ? <LoadingState label="Searching users..." /> : searchResults.length ? (
+                  <div className="mt-3 space-y-2">
+                    {searchResults.map((invitee) => (
+                      <div key={invitee.id} className="flex flex-col gap-3 rounded-xl border border-slate-100 bg-white p-3 sm:flex-row sm:items-center">
+                        <span className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-indigo-100 text-xs font-bold text-indigo-700">{initials(invitee.name)}</span>
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate text-sm font-semibold text-slate-800">{invitee.name}</span>
+                          <span className="block truncate text-xs text-slate-500">{invitee.email}</span>
+                        </span>
+                        <Button
+                          onClick={() => inviteUser(invitee)}
+                          disabled={Boolean(inviteBusyId)}
+                          className="shrink-0"
+                        >
+                          <Mail size={15} /> {inviteBusyId === invitee.id ? 'Sending...' : 'Invite'}
+                        </Button>
+                      </div>
+                    ))}
+                    {searchPagination && searchPagination.totalPages > 1 && (
+                      <PaginationControls
+                        currentPage={searchPage}
+                        totalPages={searchPagination.totalPages}
+                        totalItems={searchPagination.totalItems}
+                        itemLabel="users"
+                        onPageChange={(page) => searchUsers(null, page)}
+                      />
+                    )}
+                  </div>
+                ) : searchPagination ? (
+                  <p className="mt-3 rounded-lg bg-white px-3 py-4 text-center text-sm text-slate-500">No eligible users found.</p>
+                ) : null}
+              </div>
+
+              <div className="border-t border-indigo-100 pt-4">
+                <h3 className="mb-3 text-sm font-semibold text-slate-800">Pending invitations</h3>
+                {invitationsLoading ? <LoadingState label="Loading invitations..." /> : teamInvitations.length ? (
+                  <div className="space-y-2">
+                    {teamInvitations.map((invitation) => (
+                      <div key={invitation.id} className="flex flex-col gap-2 rounded-xl border border-slate-100 bg-white p-3 sm:flex-row sm:items-center">
+                        <span className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-amber-50 text-amber-600"><Mail size={16} /></span>
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate text-sm font-semibold text-slate-800">{invitation.email}</span>
+                          <span className="block text-xs text-slate-500">Expires {new Date(invitation.expiresAt).toLocaleDateString()}</span>
+                        </span>
+                        <Button
+                          variant="secondary"
+                          className="shrink-0"
+                          onClick={() => cancelInvitation(invitation.id)}
+                          disabled={Boolean(cancelingInvitationId)}
+                        >
+                          <X size={15} /> {cancelingInvitationId === invitation.id ? 'Cancelling...' : 'Cancel'}
+                        </Button>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="rounded-lg bg-white px-3 py-4 text-center text-sm text-slate-500">No pending invitations.</p>
+                )}
+              </div>
+            </section>
+          )}
             </>
           )}
         </Modal>

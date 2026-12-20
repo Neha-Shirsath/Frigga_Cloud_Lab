@@ -6,6 +6,7 @@ const jwt = require('jsonwebtoken')
 const mongoose = require('mongoose')
 const app = require('../../app')
 const Comment = require('../../models/Comment')
+const Invitation = require('../../models/Invitation')
 const Notification = require('../../models/Notification')
 const Task = require('../../models/Task')
 const Team = require('../../models/Team')
@@ -20,6 +21,8 @@ test('real MongoDB workflows, aggregation, and transactional deletes', {
   let server
   let userId
   let memberUserId
+  let email
+  let memberEmail
   let teamId
   let rollbackTeamName
   const previousJwtSecret = process.env.JWT_SECRET
@@ -44,14 +47,17 @@ test('real MongoDB workflows, aggregation, and transactional deletes', {
     server = app.listen(0, '127.0.0.1')
     await once(server, 'listening')
     const baseUrl = `http://127.0.0.1:${server.address().port}`
-    const email = `integration-${randomUUID()}@example.test`
+    email = `integration-${randomUUID()}@example.test`
 
     const registration = await requestJson(baseUrl, 'POST', '/api/auth/register', {
       body: { name: 'Integration User', email, password: 'integration-password-123' },
     })
-    assert.equal(registration.response.status, 201)
-    userId = registration.data.user.id
+    assert.equal(registration.response.status, 202)
+    const registeredUser = await User.findOne({ email }).select('_id')
+    assert.ok(registeredUser)
+    userId = registeredUser._id.toString()
 
+    await User.updateOne({ _id: userId }, { $set: { emailVerified: true } })
     const rollbackSession = await mongoose.startSession()
     rollbackTeamName = `rollback-${randomUUID()}`
     try {
@@ -72,15 +78,19 @@ test('real MongoDB workflows, aggregation, and transactional deletes', {
     }
     assert.equal(await Team.findOne({ name: rollbackTeamName }), null)
 
+    memberEmail = `member-${randomUUID()}@example.test`
     const memberRegistration = await requestJson(baseUrl, 'POST', '/api/auth/register', {
       body: {
         name: 'Integration Member',
-        email: `member-${randomUUID()}@example.test`,
+        email: memberEmail,
         password: 'integration-password-123',
       },
     })
-    assert.equal(memberRegistration.response.status, 201)
-    memberUserId = memberRegistration.data.user.id
+    assert.equal(memberRegistration.response.status, 202)
+    const registeredMember = await User.findOne({ email: memberEmail }).select('_id')
+    assert.ok(registeredMember)
+    memberUserId = registeredMember._id.toString()
+    await User.updateOne({ _id: memberUserId }, { $set: { emailVerified: true } })
 
     const login = await requestJson(baseUrl, 'POST', '/api/auth/login', {
       body: { email, password: 'integration-password-123' },
@@ -175,6 +185,7 @@ test('real MongoDB workflows, aggregation, and transactional deletes', {
     assert.equal(await Task.countDocuments({ team: teamId }), 0)
     assert.equal(await Comment.countDocuments({ team: teamId }), 0)
     assert.equal(await Notification.countDocuments({ team: teamId }), 0)
+    assert.equal(await Invitation.countDocuments({ team: teamId }), 0)
   } finally {
     if (server) {
       await new Promise((resolve) => {
@@ -192,6 +203,7 @@ test('real MongoDB workflows, aggregation, and transactional deletes', {
         if (teamId) {
           await Promise.all([
             Notification.deleteMany({ team: teamId }),
+            Invitation.deleteMany({ team: teamId }),
             Comment.deleteMany({ team: teamId }),
             Task.deleteMany({ team: teamId }),
             Team.deleteOne({ _id: teamId, owner: userId }),
@@ -201,9 +213,13 @@ test('real MongoDB workflows, aggregation, and transactional deletes', {
           await Team.deleteOne({ name: rollbackTeamName, owner: userId })
         }
         await User.deleteOne({ _id: userId })
-        if (memberUserId) {
-          await User.deleteOne({ _id: memberUserId })
-        }
+      } else if (email) {
+        await User.deleteOne({ email })
+      }
+      if (memberUserId) {
+        await User.deleteOne({ _id: memberUserId })
+      } else if (memberEmail) {
+        await User.deleteOne({ email: memberEmail })
       }
       await mongoose.disconnect()
     }

@@ -4,6 +4,7 @@ const jwt = require('jsonwebtoken')
 const mongoose = require('mongoose')
 const app = require('../app')
 const Comment = require('../models/Comment')
+const Invitation = require('../models/Invitation')
 const Notification = require('../models/Notification')
 const Task = require('../models/Task')
 const Team = require('../models/Team')
@@ -53,6 +54,7 @@ async function setupTransactionApi(t, session) {
     taskDeleteOne: Task.deleteOne,
     taskDeleteMany: Task.deleteMany,
     commentDeleteMany: Comment.deleteMany,
+    invitationDeleteMany: Invitation.deleteMany,
     notificationDeleteMany: Notification.deleteMany,
   }
   const team = {
@@ -81,7 +83,10 @@ async function setupTransactionApi(t, session) {
     team.members = team.members.filter((candidate) => candidate !== String(update.$pull.members))
     return { modifiedCount: filter.members === memberId ? 1 : 0 }
   }
-  Team.deleteOne = async () => ({ deletedCount: 1 })
+  Team.deleteOne = async (_filter, options) => {
+    sessionsUsedByQueries.push(options.session)
+    return { deletedCount: 1 }
+  }
   Task.findById = () => makeQuery(task, (usedSession) => sessionsUsedByQueries.push(usedSession))
   Task.updateMany = async (_filter, update, options) => {
     sessionsUsedByQueries.push(options.session)
@@ -89,9 +94,22 @@ async function setupTransactionApi(t, session) {
     return { modifiedCount: 1 }
   }
   Task.deleteOne = async () => ({ deletedCount: 1 })
-  Task.deleteMany = async () => ({ deletedCount: 1 })
-  Comment.deleteMany = async () => ({ deletedCount: 1 })
-  Notification.deleteMany = async () => ({ deletedCount: 1 })
+  Task.deleteMany = async (_filter, options) => {
+    sessionsUsedByQueries.push(options.session)
+    return { deletedCount: 1 }
+  }
+  Comment.deleteMany = async (_filter, options) => {
+    sessionsUsedByQueries.push(options.session)
+    return { deletedCount: 1 }
+  }
+  Invitation.deleteMany = async (_filter, options) => {
+    sessionsUsedByQueries.push(options.session)
+    return { deletedCount: 1 }
+  }
+  Notification.deleteMany = async (_filter, options) => {
+    sessionsUsedByQueries.push(options.session)
+    return { deletedCount: 1 }
+  }
 
   const server = await startServer(app)
   t.after(async () => {
@@ -106,6 +124,7 @@ async function setupTransactionApi(t, session) {
     Task.deleteOne = originals.taskDeleteOne
     Task.deleteMany = originals.taskDeleteMany
     Comment.deleteMany = originals.commentDeleteMany
+    Invitation.deleteMany = originals.invitationDeleteMany
     Notification.deleteMany = originals.notificationDeleteMany
     if (previousJwtSecret === undefined) {
       delete process.env.JWT_SECRET
@@ -130,6 +149,7 @@ test('member removal executes atomically and closes its session', async (t) => {
       sessionEndCalls += 1
     },
   })
+
   const harness = await setupTransactionApi(t, session)
 
   const removal = await requestJson(
@@ -145,6 +165,30 @@ test('member removal executes atomically and closes its session', async (t) => {
   assert.equal(transactionCalls, 1)
   assert.equal(sessionEndCalls, 1)
   assert.ok(harness.sessionsUsedByQueries.length >= 3)
+  assert.ok(harness.sessionsUsedByQueries.every((usedSession) => usedSession === session))
+})
+
+test('team deletion includes invitations in its cleanup transaction', async (t) => {
+  let sessionEndCalls = 0
+  const session = createSession({
+    async withTransaction(callback) {
+      return callback()
+    },
+    onEnd() {
+      sessionEndCalls += 1
+    },
+  })
+  const harness = await setupTransactionApi(t, session)
+  const deletion = await requestJson(
+    harness.baseUrl,
+    'DELETE',
+    `/api/teams/${teamId}`,
+    { token: harness.token },
+  )
+
+  assert.equal(deletion.response.status, 200)
+  assert.equal(sessionEndCalls, 1)
+  assert.equal(harness.sessionsUsedByQueries.length, 6)
   assert.ok(harness.sessionsUsedByQueries.every((usedSession) => usedSession === session))
 })
 

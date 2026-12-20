@@ -32,7 +32,13 @@ export default function LoginPage() {
     setLoading(true)
     try {
       await login({ email: values.email, password: values.password })
-      navigate('/dashboard', { replace: true })
+      const returnTo = location.state?.from
+      const destination = typeof returnTo?.pathname === 'string' &&
+        returnTo.pathname.startsWith('/') &&
+        !returnTo.pathname.startsWith('//')
+        ? `${returnTo.pathname}${returnTo.search || ''}${returnTo.hash || ''}`
+        : '/dashboard'
+      navigate(destination, { replace: true })
     } catch (requestError) {
       setError(getErrorMessage(requestError, 'Unable to sign in. Please try again.'))
       setVerificationRequired(requestError.response?.data?.code === 'EMAIL_NOT_VERIFIED')

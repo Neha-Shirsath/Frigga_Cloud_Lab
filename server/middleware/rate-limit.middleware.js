@@ -91,12 +91,33 @@ const verificationTokenRateLimit = createRateLimiter({
   message: 'Too many email verification attempts. Please try again later.',
 })
 
+const userSearchRateLimit = createRateLimiter({
+  windowMs: 60 * 1000,
+  max: 60,
+  message: 'Too many user search requests. Please try again later.',
+})
+
+const invitationCreationRateLimit = createRateLimiter({
+  windowMs: 60 * 60 * 1000,
+  max: 10,
+  message: 'Too many invitation requests. Please try again later.',
+})
+
+const invitationResponseRateLimit = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 20,
+  message: 'Too many invitation response attempts. Please try again later.',
+})
+
 module.exports = {
   createRateLimiter,
+  invitationCreationRateLimit,
+  invitationResponseRateLimit,
   loginRateLimit,
   passwordResetRateLimit,
   passwordResetRequestRateLimit,
   registerRateLimit,
   verificationEmailRateLimit,
   verificationTokenRateLimit,
+  userSearchRateLimit,
 }

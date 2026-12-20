@@ -5,6 +5,7 @@ const jwt = require('jsonwebtoken')
 const mongoose = require('mongoose')
 const app = require('../app')
 const Comment = require('../models/Comment')
+const Invitation = require('../models/Invitation')
 const Notification = require('../models/Notification')
 const Task = require('../models/Task')
 const Team = require('../models/Team')
@@ -85,6 +86,7 @@ test('team, task, and comment authorization uses authenticated identity and reso
     commentFindById: Comment.findById,
     commentCreate: Comment.create,
     commentDeleteMany: Comment.deleteMany,
+    invitationDeleteMany: Invitation.deleteMany,
     notificationCreate: Notification.create,
     notificationDeleteMany: Notification.deleteMany,
   }
@@ -187,6 +189,7 @@ test('team, task, and comment authorization uses authenticated identity and reso
     return created.comment
   }
   Comment.deleteMany = async () => ({ deletedCount: 0 })
+  Invitation.deleteMany = async () => ({ deletedCount: 0 })
   Notification.create = async (values) => values
   Notification.deleteMany = async () => ({ deletedCount: 0 })
 
@@ -215,6 +218,7 @@ test('team, task, and comment authorization uses authenticated identity and reso
     Comment.findById = originals.commentFindById
     Comment.create = originals.commentCreate
     Comment.deleteMany = originals.commentDeleteMany
+    Invitation.deleteMany = originals.invitationDeleteMany
     Notification.create = originals.notificationCreate
     Notification.deleteMany = originals.notificationDeleteMany
     if (previousJwtSecret === undefined) {

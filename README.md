@@ -12,7 +12,8 @@ TeamSync is a MERN team collaboration platform for organizing teams and their ta
 - Recover a forgotten password by email and change a password from account settings.
 - Protected routes using JWT bearer authentication.
 - Workspace dashboard with team and task counts calculated from API data.
-- Create, view, update, delete, and manage members of teams.
+- Create, view, update, and delete teams; search users and invite team members.
+- Review, accept, decline, and cancel pending team invitations.
 - Create, view, update, assign, and delete team tasks.
 - View task details and list or add task comments.
 - Responsive layouts, loading indicators, empty states, and API error messages.
@@ -26,14 +27,14 @@ On startup, the client validates a stored JWT with `GET /api/auth/me` before ren
 - User registration with bcrypt password hashing and JWT login.
 - New accounts require single-use email verification before login.
 - Password recovery using expiring, single-use reset tokens stored as hashes; password changes invalidate existing JWT sessions.
-- Optional SMTP email delivery for password reset links.
-- Team and membership APIs with owner authorization.
+- Optional SMTP email delivery for password reset, verification, and team invitations.
+- Team and membership APIs with owner authorization and expiring invitations.
 - Team-scoped task management and assignment.
 - Team-scoped comment API with author/owner permissions.
 - Notification API and best-effort notifications for task assignments/updates, new comments, and team member additions.
 - Health endpoint at `GET /api/health`.
 
-Registration and verification-email requests are limited to 5 per client IP per hour. Login and email-verification token attempts are limited to 10 per client IP per 15 minutes. Exceeded limits return HTTP 429 with a `Retry-After` header. Counters are stored in process memory, so they reset when the server restarts and are not shared across multiple server instances. When running behind a reverse proxy, configure Express `trust proxy` for the known proxy topology so client IPs are identified correctly; do not blindly trust forwarded headers.
+Registration, verification-email requests, and password recovery requests are limited to 5 per client IP per hour. Login, password-reset, and email-verification token attempts are limited to 10 per client IP per 15 minutes. User searches are limited to 60 per client IP per minute; invitation creation is limited to 10 per client IP per hour; invitation accept/reject attempts are limited to 20 per client IP per 15 minutes. Exceeded limits return HTTP 429 with a `Retry-After` header. Counters are stored in process memory, so they reset when the server restarts and are not shared across multiple server instances. When running behind a reverse proxy, configure Express `trust proxy` for the known proxy topology so client IPs are identified correctly; do not blindly trust forwarded headers.
 
 The notification API is backend-only; the current frontend does not have a notification screen.
 
@@ -100,6 +101,7 @@ Protected API requests use the authenticated user ID from the JWT middleware. Te
 | --- | --- | --- | --- |
 | Read team, tasks, comments, or dashboard summary | Allowed | Allowed | Denied |
 | Update or delete a team; add or remove a member | Allowed | Denied | Denied |
+| Search users; create, list, or cancel team invitations | Allowed | Denied | Denied |
 | Create, edit, or assign a task | Allowed | Allowed; assignee must belong to the team | Denied |
 | Delete a task | Allowed | Allowed only for its creator | Denied |
 | Create a comment | Allowed | Allowed | Denied |
@@ -107,6 +109,22 @@ Protected API requests use the authenticated user ID from the JWT middleware. Te
 | Delete a comment | Allowed | Allowed only for its author | Denied |
 
 Team creation is available to any authenticated account; the server makes that account the new team's owner. Removing the owner is prohibited. Task deletion requires current team access as well as creator or owner permission, so a former member cannot delete a task after removal. The task list shows create, edit, and assignment controls only to current team members and owners; delete controls are limited to task creators and team owners. The backend remains authoritative and rejects requests if membership or ownership changes while the page is open.
+
+## User search and team invitations
+
+Team owners can search for active, email-verified (or legacy) accounts by partial name or email to invite them. Search is team-scoped, excludes the current owner and existing members, requires at least two characters, and paginates with a maximum page size of 20. The response exposes only user ID, name, and email. It is not a public directory: only the authenticated owner of the specified team can search. Team owners alone can create, list, and cancel invitations, matching the existing owner-only membership-management rules.
+
+Invitations are addressed to the registered email, expire after seven days, and cannot be duplicated while pending. A random 32-byte token is sent using the existing SMTP configuration (`SMTP_HOST`, `SMTP_USER`, `SMTP_PASSWORD`, `EMAIL_FROM`); only its SHA-256 hash is stored in MongoDB, and terminal invitation states remove the hash. The link origin comes from `CLIENT_URL`, and the token stays in the URL fragment. A recipient must sign in to a verified account whose email matches the invitation; the matching account can accept or decline from the in-app invitation inbox. The API also validates a supplied link token. Acceptance adds membership and consumes the invitation in one MongoDB transaction. Team deletion removes its invitations in the same transaction as its other dependent data.
+
+The frontend provides user search, invitation management in the team details dialog, and a pending invitation inbox at `/invitations`. Legacy owner-only `POST /api/teams/:teamId/members` remains available for compatibility; the frontend uses invitations instead.
+
+Example search:
+
+```text
+GET /api/users/teams/<teamId>/search?q=alex&page=1&limit=20
+```
+
+The response contains `data` entries shaped as `{ "id": "...", "name": "...", "email": "..." }`, plus `currentPage`, `totalPages`, `totalItems`, and `limit`. Pending invitation responses contain invitation ID, team name (for recipient inbox entries), inviter name, status, and expiry time. Raw tokens are never returned by the API.
 
 ## Task and comment pagination
 
@@ -156,7 +174,7 @@ TeamSync/
 │   └── src/
 │       ├── components/       # AppShell, TaskForm, shared UI
 │       ├── context/          # AuthContext
-│       ├── pages/            # Login, register, dashboard, teams, tasks, details
+│       ├── pages/            # Login, register, dashboard, teams, invitations, tasks
 │       ├── services/         # Axios API client and JWT interceptor
 │       ├── utils/            # Formatting and response helpers
 │       ├── App.css
@@ -169,10 +187,10 @@ TeamSync/
     ├── package-lock.json
     ├── .env.example
     ├── config/               # MongoDB connection
-    ├── controllers/          # Request handlers, including dashboard summary
+    ├── controllers/          # Auth, user search, invitations, team, task, and dashboard handlers
     ├── middleware/           # JWT authentication
-    ├── models/               # Mongoose schemas
-    ├── routes/               # Health, auth, dashboard, team, task, comment, notification
+    ├── models/               # User, team, invitation, task, comment, notification schemas
+    ├── routes/               # Health, auth, dashboard, user, invitation, team, task, comment, notification
     ├── services/             # Notification helper service
     ├── utils/                # Shared ObjectId validation
     ├── app.js                # Middleware and route mounting
@@ -211,7 +229,7 @@ node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
 
 The example JWT value is intentionally a placeholder and is rejected at startup. `PORT` and `CLIENT_URL` are optional; they default to `5000` and `http://localhost:5173`. `CLIENT_URL` must be an origin without a path. Startup validates configuration before connecting or listening, and MongoDB errors are logged without printing connection strings or secret values.
 
-Password recovery and verification email delivery are optional for local development. Configure all of `SMTP_HOST`, `SMTP_USER`, `SMTP_PASSWORD`, and `EMAIL_FROM` to enable them; `SMTP_PORT` defaults to `587`, and `SMTP_SECURE` defaults to `true` only when the port is `465`. If SMTP is not configured, the application starts normally, new registrations remain unverified, and email resend requests return HTTP 503. Partial or invalid SMTP configuration is rejected during startup. Use credentials from a trusted SMTP server or local development mail catcher, and place real credentials only in the ignored `server/.env`.
+Password recovery, verification, and team invitation email delivery are optional for local development. Configure all of `SMTP_HOST`, `SMTP_USER`, `SMTP_PASSWORD`, and `EMAIL_FROM` to enable them; `SMTP_PORT` defaults to `587`, and `SMTP_SECURE` defaults to `true` only when the port is `465`. If SMTP is not configured, the application starts normally, new registrations remain unverified, password/verification email requests return their documented generic responses, and team invitations return HTTP 503 without creating a pending invitation. Partial or invalid SMTP configuration is rejected during startup. Use credentials from a trusted SMTP server or local development mail catcher, and place real credentials only in the ignored `server/.env`.
 
 Put real settings only in the ignored `server/.env`; never commit that file. The repository `.gitignore` excludes `.env` files while allowing `.env.example`.
 
@@ -348,8 +366,8 @@ Get-ChildItem -Recurse -Filter '*.js' |
 
 ## Testing performed
 
-- Backend unit/API suite: 26 passed; optional real-MongoDB integration test skipped because `MONGODB_TEST_URI` was not configured.
-- Frontend component suite: 26 passed.
+- Backend unit/API suite: 38 passed; optional real-MongoDB integration test skipped because `MONGODB_TEST_URI` was not configured.
+- Frontend component suite: 30 passed, including team search and invitation UI tests.
 - Frontend ESLint and production build both passed.
 - Backend JavaScript syntax checks pass.
 - The live health endpoint returned HTTP 200.
@@ -358,7 +376,7 @@ Get-ChildItem -Recurse -Filter '*.js' |
 - Additional live regression checks passed for route-level authentication and JSON errors (8 checks), valid API routing with real MongoDB writes (18 checks), and atomically unassigning a removed member's tasks (17 checks).
 - Browser smoke tests against the running Vite frontend and live API registered and logged in temporary users, created and deleted a team, created a task, posted a comment, and confirmed dashboard counts reflected API data. The temporary accounts and related records were removed afterward.
 
-The historical live API and browser workflows above were run directly and are not represented as automated tests. The opt-in MongoDB test is the only committed test that exercises real queries and transactions; it was not run in this environment. The frontend suite is component-level and does not replace browser end-to-end testing.
+The historical live API and browser workflows above were run directly and are not represented as automated tests. Invitation controller and email tests use mocked models and SMTP; no invitation flow was executed against a live MongoDB or SMTP server in this environment. The opt-in MongoDB test is the only committed test that exercises real queries and transactions; it was not run in this environment. The frontend suite is component-level and does not replace browser end-to-end testing.
 
 ## API endpoint summary
 
@@ -380,6 +398,13 @@ All protected endpoints require `Authorization: Bearer <JWT>`. JSON requests use
 | Teams | GET, PATCH, DELETE | `/api/teams/:teamId` | View, update, or delete a team |
 | Teams | POST | `/api/teams/:teamId/members` | Add a member using `{ "userId": "..." }` |
 | Teams | DELETE | `/api/teams/:teamId/members/:memberId` | Remove a member |
+| Users | GET | `/api/users/teams/:teamId/search?q=<text>&page=1&limit=20` | Owner-only search for eligible invitees; returns paginated public profile fields |
+| Team invitations | GET, POST | `/api/teams/:teamId/invitations` | Owner lists pending invitations or invites a registered user's `{ "email": "..." }` |
+| Team invitations | DELETE | `/api/teams/:teamId/invitations/:invitationId` | Owner cancels a pending invitation |
+| Invitations | GET | `/api/invitations` | List invitations addressed to the authenticated verified email |
+| Invitations | GET | `/api/invitations/:invitationId` | View status as the invited recipient or owning team owner |
+| Invitations | POST | `/api/invitations/:invitationId/accept` | Accept an invitation as the verified recipient; optional `{ "token": "..." }` |
+| Invitations | POST | `/api/invitations/:invitationId/reject` | Decline an invitation as the verified recipient; optional `{ "token": "..." }` |
 | Tasks | GET, POST | `/api/teams/:teamId/tasks` | List or create tasks in a team |
 | Tasks | GET, PATCH, DELETE | `/api/tasks/:taskId` | View, update, or delete a task |
 | Tasks | PATCH | `/api/tasks/:taskId/assign` | Assign using `{ "assignedTo": "..." }` |
@@ -393,7 +418,7 @@ All protected endpoints require `Authorization: Bearer <JWT>`. JSON requests use
 
 Task statuses are `todo`, `in-progress`, and `completed`; priorities are `low`, `medium`, and `high`. Team membership and resource ownership are checked by the API. Notification records are created internally by relevant workflows; there is no public create-notification endpoint.
 
-Removing a team member atomically unassigns that member's tasks. Team deletion also deletes its tasks, comments, and notifications in a MongoDB transaction. Task deletion removes its comments and task-specific notifications.
+Removing a team member atomically unassigns that member's tasks. Team deletion also deletes its tasks, comments, invitations, and notifications in a MongoDB transaction. Task deletion removes its comments and task-specific notifications.
 
 ## Screenshots
 
@@ -421,7 +446,7 @@ Code0 helped with implementation and debugging; it did not substitute for checki
 - No deployment or hosted service is configured.
 - The frontend does not include a notifications page.
 - The frontend comment section supports listing and adding comments; comment edit/delete are available through the API but are not exposed in the UI.
-- Adding a team member requires that user's ID; there is no user search or email lookup endpoint.
+- Partial name/email user search uses case-insensitive regular expressions; without a text/prefix search model, it can become collection-scan-heavy as the user directory grows.
 - There is no separate project model or Kanban board in the current implementation.
 - The real-MongoDB integration test is opt-in and was not run in this environment; the default backend suite uses stubbed models. There are no automated browser end-to-end tests.
 - The production dependency audit found no advisories; the full backend audit reports two moderate `minimatch` findings through the development-only `nodemon` dependency.
