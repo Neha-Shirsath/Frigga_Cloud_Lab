@@ -15,7 +15,7 @@ const { requestJson } = require('../../test-support/http')
 
 const mongoTestUri = process.env.MONGODB_TEST_URI
 
-test('real MongoDB workflows, aggregation, and transactional deletes', {
+test('real MongoDB workflows, ownership transfer, and transactional deletes', {
   skip: !mongoTestUri,
 }, async () => {
   let server
@@ -179,7 +179,35 @@ test('real MongoDB workflows, aggregation, and transactional deletes', {
     assert.equal(unassignedTask.assignedTo, null)
     assert.ok(!removeMember.data.team.members.some((member) => member._id === memberUserId))
 
-    const teamDelete = await requestJson(baseUrl, 'DELETE', `/api/teams/${teamId}`, { token })
+    const readdedMember = await requestJson(baseUrl, 'POST', `/api/teams/${teamId}/members`, {
+      token,
+      body: { userId: memberUserId },
+    })
+    assert.equal(readdedMember.response.status, 200)
+
+    const memberToken = jwt.sign({ sub: memberUserId }, testSecret, { expiresIn: '1h' })
+    const ownershipTransfer = await requestJson(baseUrl, 'PATCH', `/api/teams/${teamId}/ownership`, {
+      token,
+      body: { newOwnerId: memberUserId, confirmation: true },
+    })
+    assert.equal(ownershipTransfer.response.status, 200)
+    assert.equal(ownershipTransfer.data.team.owner._id, memberUserId)
+    assert.ok(ownershipTransfer.data.team.members.some((member) => member._id === userId))
+
+    const previousOwnerUpdate = await requestJson(baseUrl, 'PATCH', `/api/teams/${teamId}`, {
+      token,
+      body: { name: 'Unauthorized previous-owner edit' },
+    })
+    const newOwnerUpdate = await requestJson(baseUrl, 'PATCH', `/api/teams/${teamId}`, {
+      token: memberToken,
+      body: { name: 'Owned by new member' },
+    })
+    assert.equal(previousOwnerUpdate.response.status, 403)
+    assert.equal(newOwnerUpdate.response.status, 200)
+    assert.equal((await User.findById(userId).select('role')).role, 'member')
+    assert.equal((await User.findById(memberUserId).select('role')).role, 'member')
+
+    const teamDelete = await requestJson(baseUrl, 'DELETE', `/api/teams/${teamId}`, { token: memberToken })
     assert.equal(teamDelete.response.status, 200)
     assert.equal(await Team.findById(teamId), null)
     assert.equal(await Task.countDocuments({ team: teamId }), 0)
@@ -206,7 +234,7 @@ test('real MongoDB workflows, aggregation, and transactional deletes', {
             Invitation.deleteMany({ team: teamId }),
             Comment.deleteMany({ team: teamId }),
             Task.deleteMany({ team: teamId }),
-            Team.deleteOne({ _id: teamId, owner: userId }),
+            Team.deleteOne({ _id: teamId }),
           ])
         }
         if (rollbackTeamName) {

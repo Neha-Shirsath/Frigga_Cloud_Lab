@@ -12,7 +12,7 @@ TeamSync is a MERN team collaboration platform for organizing teams and their ta
 - Recover a forgotten password by email and change a password from account settings.
 - Protected routes using JWT bearer authentication.
 - Workspace dashboard with team and task counts calculated from API data.
-- Create, view, update, and delete teams; search users and invite team members.
+- Create, view, update, and delete teams; search users, invite members, and transfer ownership.
 - Review, accept, decline, and cancel pending team invitations.
 - Create, view, update, assign, and delete team tasks.
 - View task details and list or add task comments.
@@ -28,7 +28,7 @@ On startup, the client validates a stored JWT with `GET /api/auth/me` before ren
 - New accounts require single-use email verification before login.
 - Password recovery using expiring, single-use reset tokens stored as hashes; password changes invalidate existing JWT sessions.
 - Optional SMTP email delivery for password reset, verification, and team invitations.
-- Team and membership APIs with owner authorization and expiring invitations.
+- Team and membership APIs with owner authorization, expiring invitations, and transactional ownership transfer.
 - Team-scoped task management and assignment.
 - Team-scoped comment API with author/owner permissions.
 - Notification API and best-effort notifications for task assignments/updates, new comments, and team member additions.
@@ -125,6 +125,14 @@ GET /api/users/teams/<teamId>/search?q=alex&page=1&limit=20
 ```
 
 The response contains `data` entries shaped as `{ "id": "...", "name": "...", "email": "..." }`, plus `currentPage`, `totalPages`, `totalItems`, and `limit`. Pending invitation responses contain invitation ID, team name (for recipient inbox entries), inviter name, status, and expiry time. Raw tokens are never returned by the API.
+
+## Team ownership transfer
+
+Only the current team owner can transfer ownership. The owner can retrieve eligible recipients with `GET /api/teams/:teamId/ownership-candidates`; the endpoint returns only active team members with verified email (legacy accounts retain the User model's existing verified-by-default behavior), and only public ID/name/email fields.
+
+Transfer ownership with `PATCH /api/teams/:teamId/ownership` and `{ "newOwnerId": "...", "confirmation": true }`. Confirmation must be explicitly true, and the selected user must still be a verified, active member when the transaction runs. Self-transfer, non-members, unverified accounts, and non-owner requests are rejected. The operation atomically changes `Team.owner` and ensures the previous owner remains in `Team.members`; the new owner remains a member as well.
+
+Team permissions are derived from `Team.owner` and membership, not the account-wide `User.role`. Therefore, transfer does not change either account's global role: the new owner receives owner permissions for this team, while the previous owner retains regular member permissions. Ownership transfer requires MongoDB transaction support; standalone deployments receive HTTP 503 with `TRANSACTION_SUPPORT_REQUIRED`. The updated team is returned so the frontend can immediately refresh its local owner controls. There is no cross-user real-time push; another user's already-open page reflects the transfer after its next refresh.
 
 ## Task and comment pagination
 
@@ -366,8 +374,8 @@ Get-ChildItem -Recurse -Filter '*.js' |
 
 ## Testing performed
 
-- Backend unit/API suite: 38 passed; optional real-MongoDB integration test skipped because `MONGODB_TEST_URI` was not configured.
-- Frontend component suite: 30 passed, including team search and invitation UI tests.
+- Backend unit/API suite: 43 passed; optional real-MongoDB integration test skipped because `MONGODB_TEST_URI` was not configured.
+- Frontend component suite: 33 passed, including team search, invitations, and ownership-transfer UI tests.
 - Frontend ESLint and production build both passed.
 - Backend JavaScript syntax checks pass.
 - The live health endpoint returned HTTP 200.
@@ -376,7 +384,7 @@ Get-ChildItem -Recurse -Filter '*.js' |
 - Additional live regression checks passed for route-level authentication and JSON errors (8 checks), valid API routing with real MongoDB writes (18 checks), and atomically unassigning a removed member's tasks (17 checks).
 - Browser smoke tests against the running Vite frontend and live API registered and logged in temporary users, created and deleted a team, created a task, posted a comment, and confirmed dashboard counts reflected API data. The temporary accounts and related records were removed afterward.
 
-The historical live API and browser workflows above were run directly and are not represented as automated tests. Invitation controller and email tests use mocked models and SMTP; no invitation flow was executed against a live MongoDB or SMTP server in this environment. The opt-in MongoDB test is the only committed test that exercises real queries and transactions; it was not run in this environment. The frontend suite is component-level and does not replace browser end-to-end testing.
+The historical live API and browser workflows above were run directly and are not represented as automated tests. Invitation and ownership-transfer controller tests use mocked models; SMTP was mocked for invitation delivery tests. Neither the updated real-MongoDB integration workflow nor live SMTP delivery was run in this environment. The opt-in MongoDB test is the only committed test that exercises real queries and transactions; it was not run in this environment. The frontend suite is component-level and does not replace browser end-to-end testing.
 
 ## API endpoint summary
 
@@ -398,6 +406,8 @@ All protected endpoints require `Authorization: Bearer <JWT>`. JSON requests use
 | Teams | GET, PATCH, DELETE | `/api/teams/:teamId` | View, update, or delete a team |
 | Teams | POST | `/api/teams/:teamId/members` | Add a member using `{ "userId": "..." }` |
 | Teams | DELETE | `/api/teams/:teamId/members/:memberId` | Remove a member |
+| Team ownership | GET | `/api/teams/:teamId/ownership-candidates` | Owner-only list of active, verified team members eligible to own this team |
+| Team ownership | PATCH | `/api/teams/:teamId/ownership` | Owner-only transfer using `{ "newOwnerId": "...", "confirmation": true }`; requires transaction support |
 | Users | GET | `/api/users/teams/:teamId/search?q=<text>&page=1&limit=20` | Owner-only search for eligible invitees; returns paginated public profile fields |
 | Team invitations | GET, POST | `/api/teams/:teamId/invitations` | Owner lists pending invitations or invites a registered user's `{ "email": "..." }` |
 | Team invitations | DELETE | `/api/teams/:teamId/invitations/:invitationId` | Owner cancels a pending invitation |

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
-import { ArrowUpRight, Edit3, Mail, Plus, Search, Trash2, UserPlus, UsersRound, X } from 'lucide-react'
-import { Button, EmptyState, ErrorNotice, Field, LoadingState, Modal, PageHeader, PaginationControls, RetryState, TextAreaField } from '../components/ui'
+import { ArrowRightLeft, ArrowUpRight, Crown, Edit3, Mail, Plus, Search, Trash2, UserPlus, UsersRound, X } from 'lucide-react'
+import { Button, EmptyState, ErrorNotice, Field, LoadingState, Modal, PageHeader, PaginationControls, RetryState, SelectField, TextAreaField } from '../components/ui'
 import { useAuth } from '../context/AuthContext'
 import api from '../services/api'
 import { getErrorMessage, getId, initials } from '../utils/data'
@@ -39,6 +39,13 @@ export default function TeamsPage() {
   const [invitationsLoading, setInvitationsLoading] = useState(false)
   const [invitationError, setInvitationError] = useState('')
   const [cancelingInvitationId, setCancelingInvitationId] = useState('')
+  const [ownershipCandidates, setOwnershipCandidates] = useState([])
+  const [ownershipCandidatesLoading, setOwnershipCandidatesLoading] = useState(false)
+  const [ownershipCandidatesError, setOwnershipCandidatesError] = useState('')
+  const [selectedNewOwnerId, setSelectedNewOwnerId] = useState('')
+  const [ownershipBusy, setOwnershipBusy] = useState(false)
+  const [ownershipError, setOwnershipError] = useState('')
+  const [ownershipMessage, setOwnershipMessage] = useState('')
   const [memberError, setMemberError] = useState('')
   const [memberBusy, setMemberBusy] = useState(false)
 
@@ -93,12 +100,20 @@ export default function TeamsPage() {
     setSearchResults([])
     setSearchPagination(null)
     setInviteMessage('')
+    setOwnershipCandidates([])
+    setSelectedNewOwnerId('')
+    setOwnershipCandidatesError('')
+    setOwnershipError('')
+    setOwnershipMessage('')
     try {
       const { data } = await api.get(`/teams/${teamId}`)
       setActiveTeam(data.team)
       setEditingTeam(false)
       if (getId(data.team.owner) === getId(user)) {
-        await loadTeamInvitations(teamId)
+        await Promise.all([
+          loadTeamInvitations(teamId),
+          loadOwnershipCandidates(teamId),
+        ])
       } else {
         setTeamInvitations([])
       }
@@ -117,6 +132,52 @@ export default function TeamsPage() {
       setInvitationError(getErrorMessage(requestError, 'Could not load pending invitations.'))
     } finally {
       setInvitationsLoading(false)
+    }
+  }
+
+  async function loadOwnershipCandidates(teamId) {
+    setOwnershipCandidatesLoading(true)
+    setOwnershipCandidatesError('')
+    try {
+      const { data } = await api.get(`/teams/${teamId}/ownership-candidates`)
+      setOwnershipCandidates(data.candidates || [])
+    } catch (requestError) {
+      setOwnershipCandidatesError(getErrorMessage(requestError, 'Could not load eligible new owners.'))
+    } finally {
+      setOwnershipCandidatesLoading(false)
+    }
+  }
+
+  async function transferTeamOwnership() {
+    const newOwner = ownershipCandidates.find((candidate) => candidate.id === selectedNewOwnerId)
+    if (!activeTeam || !newOwner) {
+      setOwnershipError('Select an eligible team member before transferring ownership.')
+      return
+    }
+    if (!window.confirm(
+      `Transfer "${activeTeam.name}" to ${newOwner.name} (${newOwner.email})? You will remain a team member but lose owner permissions.`,
+    )) {
+      return
+    }
+
+    setOwnershipBusy(true)
+    setOwnershipError('')
+    setOwnershipMessage('')
+    try {
+      const { data } = await api.patch(`/teams/${getId(activeTeam)}/ownership`, {
+        newOwnerId: newOwner.id,
+        confirmation: true,
+      })
+      setActiveTeam(data.team)
+      setTeams((current) => current.map((team) => (
+        getId(team) === getId(data.team) ? data.team : team
+      )))
+      setOwnershipMessage(`Ownership transferred to ${newOwner.name}. You remain a team member.`)
+      setSelectedNewOwnerId('')
+    } catch (requestError) {
+      setOwnershipError(getErrorMessage(requestError, 'Could not transfer team ownership.'))
+    } finally {
+      setOwnershipBusy(false)
     }
   }
 
@@ -332,6 +393,7 @@ export default function TeamsPage() {
           <ErrorNotice message={teamDeleteError} onDismiss={() => setTeamDeleteError('')} />
           <ErrorNotice message={memberError} onDismiss={() => setMemberError('')} />
           <ErrorNotice message={invitationError} onDismiss={() => setInvitationError('')} />
+          {ownershipMessage && <p className="mb-5 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800" role="status">{ownershipMessage}</p>}
           {getId(activeTeam.owner) === getId(user) && (
             <div className="mb-4 flex flex-wrap justify-end gap-2">
               <Button variant="secondary" onClick={startEditingTeam}><Edit3 size={15} /> Edit details</Button>
@@ -445,6 +507,47 @@ export default function TeamsPage() {
                   </div>
                 ) : (
                   <p className="rounded-lg bg-white px-3 py-4 text-center text-sm text-slate-500">No pending invitations.</p>
+                )}
+              </div>
+
+              <div className="border-t border-indigo-100 pt-4">
+                <h3 className="mb-1 flex items-center gap-2 text-sm font-semibold text-slate-800">
+                  <Crown size={16} className="text-indigo-600" /> Transfer team ownership
+                </h3>
+                <p className="mb-3 text-xs leading-5 text-slate-500">
+                  Choose an active team member with a verified email. You will remain a member but lose owner permissions.
+                </p>
+                <ErrorNotice message={ownershipCandidatesError} onDismiss={() => setOwnershipCandidatesError('')} />
+                <ErrorNotice message={ownershipError} onDismiss={() => setOwnershipError('')} />
+                {ownershipCandidatesLoading ? <LoadingState label="Loading eligible members..." /> : ownershipCandidates.length ? (
+                  <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
+                    <SelectField
+                      label="New team owner"
+                      value={selectedNewOwnerId}
+                      onChange={(event) => setSelectedNewOwnerId(event.target.value)}
+                      className="flex-1"
+                    >
+                      <option value="">Select a verified member</option>
+                      {ownershipCandidates.map((candidate) => (
+                        <option key={candidate.id} value={candidate.id}>
+                          {candidate.name} ({candidate.email})
+                        </option>
+                      ))}
+                    </SelectField>
+                    <Button
+                      onClick={transferTeamOwnership}
+                      disabled={ownershipBusy || !selectedNewOwnerId}
+                    >
+                      <ArrowRightLeft size={15} />
+                      {ownershipBusy ? 'Transferring...' : 'Transfer ownership'}
+                    </Button>
+                  </div>
+                ) : (
+                  !ownershipCandidatesError && (
+                    <p className="rounded-lg bg-white px-3 py-4 text-center text-sm text-slate-500">
+                      No eligible verified team members are available.
+                    </p>
+                  )
                 )}
               </div>
             </section>

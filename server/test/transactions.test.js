@@ -262,5 +262,16 @@ test('unsupported transaction deployments receive an actionable 503 and sessions
     assert.match(result.data.message, /replica set or supported sharded cluster/)
   }
 
-  assert.equal(sessionEndCalls, requests.length)
+  const ownershipTransfer = await requestJson(
+    harness.baseUrl,
+    'PATCH',
+    `/api/teams/${teamId}/ownership`,
+    {
+      token: harness.token,
+      body: { newOwnerId: memberId, confirmation: true },
+    },
+  )
+  assert.equal(ownershipTransfer.response.status, 503)
+  assert.equal(ownershipTransfer.data.code, 'TRANSACTION_SUPPORT_REQUIRED')
+  assert.equal(sessionEndCalls, requests.length + 1)
 })

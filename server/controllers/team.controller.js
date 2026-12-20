@@ -192,6 +192,166 @@ async function updateTeam(req, res) {
   }
 }
 
+async function getOwnershipCandidates(req, res) {
+  if (!isValidObjectId(req.params.teamId)) {
+    return res.status(400).json({ success: false, message: 'Invalid team ID.' })
+  }
+
+  try {
+    const team = await Team.findById(req.params.teamId)
+    if (!team) {
+      return res.status(404).json({ success: false, message: 'Team not found.' })
+    }
+    if (!isTeamOwner(team, req.user.id)) {
+      return res.status(403).json({ success: false, message: 'Only the team owner can view ownership candidates.' })
+    }
+
+    const memberIds = team.members.filter(
+      (memberId) => memberId.toString() !== team.owner.toString(),
+    )
+    const candidates = await User.find({
+      _id: { $in: memberIds },
+      emailVerified: { $ne: false },
+      isActive: { $ne: false },
+    })
+      .select('_id name email')
+      .sort({ name: 1, _id: 1 })
+
+    return res.status(200).json({
+      success: true,
+      candidates: candidates.map((candidate) => ({
+        id: candidate._id.toString(),
+        name: candidate.name,
+        email: candidate.email,
+      })),
+    })
+  } catch (error) {
+    console.error('Team ownership candidates could not be loaded.', error.name)
+    return res.status(500).json({
+      success: false,
+      message: 'Unable to load ownership candidates at this time.',
+    })
+  }
+}
+
+async function transferOwnership(req, res) {
+  if (!isValidObjectId(req.params.teamId)) {
+    return res.status(400).json({ success: false, message: 'Invalid team ID.' })
+  }
+
+  const body = req.body
+  if (
+    !body ||
+    typeof body !== 'object' ||
+    Array.isArray(body) ||
+    Object.keys(body).some((field) => !['newOwnerId', 'confirmation'].includes(field)) ||
+    body.confirmation !== true
+  ) {
+    return res.status(400).json({
+      success: false,
+      message: 'Select a new owner and explicitly confirm the ownership transfer.',
+    })
+  }
+  if (!isValidObjectId(body.newOwnerId)) {
+    return res.status(400).json({ success: false, message: 'A valid newOwnerId is required.' })
+  }
+  if (body.newOwnerId === req.user.id) {
+    return res.status(400).json({ success: false, message: 'You already own this team.' })
+  }
+
+  let session
+  let transferResult
+  let updatedTeam
+  try {
+    session = await mongoose.startSession()
+    await session.withTransaction(async () => {
+      const team = await Team.findById(req.params.teamId).session(session)
+      if (!team) {
+        transferResult = 'missing'
+        return
+      }
+      if (!isTeamOwner(team, req.user.id)) {
+        transferResult = 'forbidden'
+        return
+      }
+      if (!includesMember(team, body.newOwnerId)) {
+        transferResult = 'notMember'
+        return
+      }
+
+      const candidate = await User.findById(body.newOwnerId)
+        .select('_id emailVerified isActive')
+        .session(session)
+      if (!candidate) {
+        transferResult = 'userMissing'
+        return
+      }
+      if (candidate.isActive === false || candidate.emailVerified === false) {
+        transferResult = 'ineligible'
+        return
+      }
+
+      const update = await Team.updateOne(
+        {
+          _id: team._id,
+          owner: req.user.id,
+          members: candidate._id,
+        },
+        {
+          $set: { owner: candidate._id },
+          $addToSet: { members: req.user.id },
+        },
+        { session, runValidators: true },
+      )
+      if (update.modifiedCount !== 1) {
+        transferResult = 'conflict'
+        return
+      }
+
+      updatedTeam = await Team.findById(team._id).session(session).populate(POPULATE_TEAM)
+      if (!updatedTeam) {
+        throw new Error('Transferred team could not be reloaded.')
+      }
+      transferResult = 'transferred'
+    })
+  } catch (error) {
+    return sendDatabaseError(res, error, 'transfer ownership of', true)
+  } finally {
+    if (session) await session.endSession()
+  }
+
+  if (transferResult === 'missing') {
+    return res.status(404).json({ success: false, message: 'Team not found.' })
+  }
+  if (transferResult === 'forbidden') {
+    return res.status(403).json({ success: false, message: 'Only the current team owner can transfer ownership.' })
+  }
+  if (transferResult === 'notMember') {
+    return res.status(400).json({ success: false, message: 'The new owner must already be a team member.' })
+  }
+  if (transferResult === 'userMissing') {
+    return res.status(404).json({ success: false, message: 'The selected user was not found.' })
+  }
+  if (transferResult === 'ineligible') {
+    return res.status(403).json({
+      success: false,
+      message: 'The new owner must be an active user with a verified email address.',
+    })
+  }
+  if (transferResult === 'conflict') {
+    return res.status(409).json({ success: false, message: 'Team ownership changed before the transfer could complete.' })
+  }
+  if (transferResult !== 'transferred') {
+    return res.status(409).json({ success: false, message: 'Ownership transfer could not be completed.' })
+  }
+
+  return res.status(200).json({
+    success: true,
+    message: 'Team ownership transferred successfully. You remain a team member.',
+    team: updatedTeam,
+  })
+}
+
 async function deleteTeam(req, res) {
   if (!isValidObjectId(req.params.teamId)) {
     return res.status(400).json({ success: false, message: 'Invalid team ID.' })
@@ -373,6 +533,8 @@ module.exports = {
   deleteTeam,
   getTeam,
   getTeams,
+  getOwnershipCandidates,
   removeTeamMember,
+  transferOwnership,
   updateTeam,
 }

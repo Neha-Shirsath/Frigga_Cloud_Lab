@@ -5,7 +5,9 @@ const {
   deleteTeam,
   getTeam,
   getTeams,
+  getOwnershipCandidates,
   removeTeamMember,
+  transferOwnership,
   updateTeam,
 } = require('../controllers/team.controller')
 const {
@@ -27,6 +29,8 @@ router.route('/:teamId')
   .patch(authenticateToken, updateTeam)
   .delete(authenticateToken, deleteTeam)
 
+router.get('/:teamId/ownership-candidates', authenticateToken, getOwnershipCandidates)
+router.patch('/:teamId/ownership', authenticateToken, transferOwnership)
 router.post('/:teamId/members', authenticateToken, addTeamMember)
 router.delete('/:teamId/members/:memberId', authenticateToken, removeTeamMember)
 router.route('/:teamId/invitations')
