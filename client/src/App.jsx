@@ -3,8 +3,11 @@ import { useAuth } from './context/AuthContext'
 import AppShell from './components/AppShell'
 import { LoadingState, RetryState } from './components/ui'
 import DashboardPage from './pages/DashboardPage'
+import ForgotPasswordPage from './pages/ForgotPasswordPage'
 import LoginPage from './pages/LoginPage'
 import RegisterPage from './pages/RegisterPage'
+import ResetPasswordPage from './pages/ResetPasswordPage'
+import SettingsPage from './pages/SettingsPage'
 import TaskDetailsPage from './pages/TaskDetailsPage'
 import TasksPage from './pages/TasksPage'
 import TeamsPage from './pages/TeamsPage'
@@ -31,6 +34,8 @@ function App() {
     <Routes>
       <Route path="/login" element={<GuestRoute><LoginPage /></GuestRoute>} />
       <Route path="/register" element={<GuestRoute><RegisterPage /></GuestRoute>} />
+      <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+      <Route path="/reset-password" element={<ResetPasswordPage />} />
       <Route
         element={
           <ProtectedRoute>
@@ -42,6 +47,7 @@ function App() {
         <Route path="/dashboard" element={<DashboardPage />} />
         <Route path="/teams" element={<TeamsPage />} />
         <Route path="/tasks" element={<TasksPage />} />
+        <Route path="/settings" element={<SettingsPage />} />
         <Route path="/tasks/:taskId" element={<TaskDetailsPage />} />
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />

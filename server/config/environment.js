@@ -2,6 +2,25 @@ const DEFAULT_CLIENT_URL = 'http://localhost:5173'
 const DEFAULT_PORT = 5000
 const MIN_JWT_SECRET_BYTES = 32
 
+function getSmtpConfiguration(environment = process.env) {
+  const rawPort = typeof environment.SMTP_PORT === 'string'
+    ? environment.SMTP_PORT.trim()
+    : ''
+  const port = rawPort ? Number(rawPort) : 587
+  const rawSecure = typeof environment.SMTP_SECURE === 'string'
+    ? environment.SMTP_SECURE.trim().toLowerCase()
+    : ''
+
+  return {
+    host: environment.SMTP_HOST?.trim() || '',
+    port,
+    secure: rawSecure ? rawSecure === 'true' : port === 465,
+    user: environment.SMTP_USER || '',
+    password: environment.SMTP_PASSWORD || '',
+    from: environment.EMAIL_FROM?.trim() || '',
+  }
+}
+
 function isValidMongoUri(value) {
   if (
     typeof value !== 'string' ||
@@ -103,6 +122,8 @@ function validateEnvironment(environment = process.env) {
   const rawPort = environment.PORT === undefined ? String(DEFAULT_PORT) : environment.PORT
   const port = Number(rawPort)
   const clientUrl = environment.CLIENT_URL || DEFAULT_CLIENT_URL
+  const smtp = getSmtpConfiguration(environment)
+  const smtpCredentialsProvided = Boolean(smtp.host || smtp.user || smtp.password || smtp.from)
 
   if (!supportedEnvironments.includes(nodeEnvironment)) {
     errors.push('NODE_ENV must be development, test, or production.')
@@ -146,6 +167,24 @@ function validateEnvironment(environment = process.env) {
     errors.push('CLIENT_URL must be an http:// or https:// origin without a path.')
   }
 
+  if (smtpCredentialsProvided && (!smtp.host || !smtp.user || !smtp.password || !smtp.from)) {
+    errors.push('SMTP_HOST, SMTP_USER, SMTP_PASSWORD, and EMAIL_FROM must all be configured when SMTP is enabled.')
+  }
+  if (
+    environment.SMTP_PORT !== undefined &&
+    String(environment.SMTP_PORT).trim() &&
+    (!Number.isInteger(smtp.port) || smtp.port < 1 || smtp.port > 65535)
+  ) {
+    errors.push('SMTP_PORT must be an integer between 1 and 65535.')
+  }
+  if (
+    environment.SMTP_SECURE !== undefined &&
+    String(environment.SMTP_SECURE).trim() &&
+    !['true', 'false'].includes(String(environment.SMTP_SECURE).trim().toLowerCase())
+  ) {
+    errors.push('SMTP_SECURE must be true or false.')
+  }
+
   if (errors.length) {
     throw new Error(errors.join(' '))
   }
@@ -156,7 +195,8 @@ function validateEnvironment(environment = process.env) {
     nodeEnvironment,
     port,
     clientUrl,
+    smtp,
   }
 }
 
-module.exports = { isValidMongoUri, validateEnvironment }
+module.exports = { getSmtpConfiguration, isValidMongoUri, validateEnvironment }

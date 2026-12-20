@@ -8,6 +8,7 @@ TeamSync is a MERN team collaboration platform for organizing teams and their ta
 ### Frontend
 
 - Register and sign in with email and password.
+- Recover a forgotten password by email and change a password from account settings.
 - Protected routes using JWT bearer authentication.
 - Workspace dashboard with team and task counts calculated from API data.
 - Create, view, update, delete, and manage members of teams.
@@ -22,6 +23,8 @@ On startup, the client validates a stored JWT with `GET /api/auth/me` before ren
 ### Backend
 
 - User registration with bcrypt password hashing and JWT login.
+- Password recovery using expiring, single-use reset tokens stored as hashes; password changes invalidate existing JWT sessions.
+- Optional SMTP email delivery for password reset links.
 - Team and membership APIs with owner authorization.
 - Team-scoped task management and assignment.
 - Team-scoped comment API with author/owner permissions.
@@ -35,7 +38,7 @@ The notification API is backend-only; the current frontend does not have a notif
 ## Technologies
 
 - **Frontend:** React, Vite, Tailwind CSS, React Router, Axios, Lucide React; Vitest and Testing Library for component tests
-- **Backend:** Node.js, Express, CommonJS
+- **Backend:** Node.js, Express, CommonJS, Nodemailer for optional SMTP delivery
 - **Database:** MongoDB, Mongoose
 - **Authentication:** JWT and bcryptjs
 
@@ -190,6 +193,12 @@ PORT=5000
 CLIENT_URL=http://localhost:5173
 MONGO_URI=mongodb://127.0.0.1:27017/teamsync?replicaSet=rs0
 JWT_SECRET=replace-with-a-random-64-character-hex-value
+SMTP_HOST=
+SMTP_PORT=587
+SMTP_SECURE=false
+SMTP_USER=
+SMTP_PASSWORD=
+EMAIL_FROM=
 ```
 
 `MONGO_URI` and `JWT_SECRET` are required. `NODE_ENV` accepts `development`, `test`, or `production` and defaults to `development`. The local MongoDB example uses a single-node replica set named `rs0`; replace it with a private replica-set or supported sharded-cluster `mongodb://` or `mongodb+srv://` URI when using another deployment. `JWT_SECRET` must be at least 32 bytes in development and test. In production, set `NODE_ENV=production` and use a 64-character hexadecimal secret generated from 32 random bytes, for example:
@@ -200,7 +209,21 @@ node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
 
 The example JWT value is intentionally a placeholder and is rejected at startup. `PORT` and `CLIENT_URL` are optional; they default to `5000` and `http://localhost:5173`. `CLIENT_URL` must be an origin without a path. Startup validates configuration before connecting or listening, and MongoDB errors are logged without printing connection strings or secret values.
 
+Password recovery email delivery is optional for local development. Configure all of `SMTP_HOST`, `SMTP_USER`, `SMTP_PASSWORD`, and `EMAIL_FROM` to enable it; `SMTP_PORT` defaults to `587`, and `SMTP_SECURE` defaults to `true` only when the port is `465`. If SMTP is not configured, the application starts normally but password-recovery requests return HTTP 503. Partial or invalid SMTP configuration is rejected during startup. Use credentials from a trusted SMTP server or local development mail catcher, and place real credentials only in the ignored `server/.env`.
+
 Put real settings only in the ignored `server/.env`; never commit that file. The repository `.gitignore` excludes `.env` files while allowing `.env.example`.
+
+## Password recovery and change
+
+The login page links to a generic password-recovery form. Requests for registered and unregistered addresses return the same HTTP 202 response so the API does not reveal which emails have accounts. When SMTP is configured, a 32-byte cryptographically random token is sent in a reset link; only its SHA-256 hash is stored, and it expires after 30 minutes. The token is consumed atomically and cannot be reused. Reset links carry the token in the URL fragment so it is not sent in the initial HTTP request. Password reset and authenticated password change require at least eight characters, hash passwords with the existing bcrypt approach, and invalidate existing sessions. Users must sign in again after changing or resetting a password.
+
+| Method | Endpoint | Access / purpose |
+| --- | --- | --- |
+| POST | `/api/auth/forgot-password` | Public; accepts `{ "email": "..." }`, returns a generic response |
+| POST | `/api/auth/reset-password` | Public; accepts `{ "token": "...", "newPassword": "..." }` |
+| PATCH | `/api/auth/change-password` | Authenticated; accepts `{ "currentPassword": "...", "newPassword": "..." }` |
+
+Use the Forgot Password link to request a reset email, then open its link to set a new password. Authenticated users can change their password from **Settings**. SMTP credentials and reset tokens are never returned by the API or written to application logs. If email delivery fails, the response remains generic and the newly created token is removed.
 
 ## MongoDB transaction requirements
 
@@ -285,7 +308,7 @@ npm run lint
 npm run build
 ```
 
-The backend tests use `node:test` and send HTTP requests to an ephemeral local Express server. Unit/API tests stub Mongoose model methods and do not require MongoDB. Frontend component tests use Vitest, jsdom, and React Testing Library; they cover authentication forms and session expiry, protected routes, dashboard summaries and empty/error/loading states, and task CRUD controls, permissions, pagination, filtering, and API errors.
+The backend tests use `node:test` and send HTTP requests to an ephemeral local Express server. Unit/API tests stub Mongoose model methods and do not require MongoDB. Frontend component tests use Vitest, jsdom, and React Testing Library; they cover authentication forms and session expiry, password recovery/change, protected routes, dashboard summaries and empty/error/loading states, and task CRUD controls, permissions, pagination, filtering, and API errors.
 
 The optional MongoDB integration workflow executes actual model queries, aggregation, transaction rollback, task/team deletion, and member removal with task unassignment. It is skipped unless `MONGODB_TEST_URI` is explicitly set, and it refuses any database name other than `teamsync_test`. The deployment must support transactions (a replica set or `mongos`):
 
@@ -310,8 +333,8 @@ Get-ChildItem -Recurse -Filter '*.js' |
 
 ## Testing performed
 
-- Backend unit/API suite: 16 passed; optional real-MongoDB integration test skipped because `MONGODB_TEST_URI` was not configured.
-- Frontend component suite: 17 passed.
+- Backend unit/API suite: 22 passed; optional real-MongoDB integration test skipped because `MONGODB_TEST_URI` was not configured.
+- Frontend component suite: 22 passed.
 - Frontend ESLint and production build both passed.
 - Backend JavaScript syntax checks pass.
 - The live health endpoint returned HTTP 200.
@@ -331,6 +354,9 @@ All protected endpoints require `Authorization: Bearer <JWT>`. JSON requests use
 | Health | GET | `/api/health` | API status |
 | Auth | POST | `/api/auth/register` | Register with `name`, `email`, and `password` |
 | Auth | POST | `/api/auth/login` | Sign in with `email` and `password`; returns a JWT |
+| Auth | POST | `/api/auth/forgot-password` | Request a generic password reset response by email |
+| Auth | POST | `/api/auth/reset-password` | Consume a reset token and set a new password |
+| Auth | PATCH | `/api/auth/change-password` | Change password with the current password; requires authentication |
 | Auth | GET | `/api/auth/me` | Current authenticated profile |
 | Dashboard | GET | `/api/dashboard/summary` | Authenticated team/task counts and recently updated tasks |
 | Teams | GET, POST | `/api/teams` | List accessible teams; create a team |

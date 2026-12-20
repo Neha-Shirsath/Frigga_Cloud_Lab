@@ -51,6 +51,39 @@ test('rejects malformed MongoDB URIs, ports, and client origins without echoing 
   )
 })
 
+test('validates optional SMTP configuration without exposing credentials', () => {
+  const defaults = validateEnvironment(makeEnvironment())
+  assert.equal(defaults.smtp.port, 587)
+  assert.equal(defaults.smtp.secure, false)
+  assert.equal(defaults.smtp.host, '')
+
+  const complete = validateEnvironment(makeEnvironment({
+    SMTP_HOST: 'mail.example.test',
+    SMTP_PORT: '465',
+    SMTP_USER: 'smtp-user',
+    SMTP_PASSWORD: 'private-smtp-password',
+    EMAIL_FROM: 'TeamSync <noreply@example.test>',
+  }))
+  assert.equal(complete.smtp.secure, true)
+
+  assert.throws(
+    () => validateEnvironment(makeEnvironment({
+      SMTP_HOST: 'mail.example.test',
+      SMTP_USER: 'smtp-user',
+      SMTP_PASSWORD: 'private-smtp-password',
+    })),
+    (error) => {
+      assert.match(error.message, /must all be configured/)
+      assert.doesNotMatch(error.message, /private-smtp-password/)
+      return true
+    },
+  )
+  assert.throws(
+    () => validateEnvironment(makeEnvironment({ SMTP_PORT: 'invalid' })),
+    /SMTP_PORT must be an integer/,
+  )
+})
+
 test('rejects short and placeholder JWT secrets and requires strong production format', () => {
   assert.throws(
     () => validateEnvironment(makeEnvironment({ NODE_ENV: 'prod' })),

@@ -36,7 +36,8 @@ async function authenticateToken(req, res, next) {
     typeof payload !== 'object' ||
     payload === null ||
     typeof payload.sub !== 'string' ||
-    !isValidObjectId(payload.sub)
+    !isValidObjectId(payload.sub) ||
+    (payload.ver !== undefined && (!Number.isInteger(payload.ver) || payload.ver < 0))
   ) {
     return res.status(401).json({
       success: false,
@@ -46,7 +47,11 @@ async function authenticateToken(req, res, next) {
 
   try {
     const user = await User.findById(payload.sub)
-    if (!user || user.isActive === false) {
+    if (
+      !user ||
+      user.isActive === false ||
+      (payload.ver ?? 0) !== (user.authVersion ?? 0)
+    ) {
       return res.status(401).json({
         success: false,
         message: 'Invalid or expired token.',

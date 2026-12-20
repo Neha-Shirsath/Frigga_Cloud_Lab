@@ -24,6 +24,19 @@ const userSchema = new mongoose.Schema(
       enum: ['member', 'admin', 'owner'],
       default: 'member',
     },
+    authVersion: {
+      type: Number,
+      min: 0,
+      default: 0,
+    },
+    passwordResetTokenHash: {
+      type: String,
+      select: false,
+    },
+    passwordResetExpires: {
+      type: Date,
+      select: false,
+    },
     isActive: {
       type: Boolean,
       default: true,
@@ -31,5 +44,7 @@ const userSchema = new mongoose.Schema(
   },
   { timestamps: true },
 )
+
+userSchema.index({ passwordResetTokenHash: 1 }, { sparse: true })
 
 module.exports = mongoose.model('User', userSchema)

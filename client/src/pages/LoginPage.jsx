@@ -14,6 +14,8 @@ export default function LoginPage() {
   const location = useLocation()
   const registered = location.state?.registered
   const sessionExpired = location.state?.sessionExpired
+  const passwordReset = location.state?.passwordReset
+  const passwordChanged = location.state?.passwordChanged
 
   async function submit(event) {
     event.preventDefault()
@@ -52,10 +54,18 @@ export default function LoginPage() {
               Your session has expired. Please sign in again.
             </div>
           )}
+          {(passwordReset || passwordChanged) && (
+            <div className="mb-5 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800" role="status">
+              {passwordReset ? 'Password reset successfully. Sign in with your new password.' : 'Password changed successfully. Sign in again.'}
+            </div>
+          )}
           <ErrorNotice message={error} />
           <form onSubmit={submit} className="space-y-5">
             <Field label="Work email" type="email" autoComplete="email" placeholder="you@company.com" value={values.email} onChange={(event) => setValues({ ...values, email: event.target.value })} required />
             <Field label="Password" type="password" autoComplete="current-password" placeholder="Enter your password" value={values.password} onChange={(event) => setValues({ ...values, password: event.target.value })} required />
+            <p className="-mt-2 text-right text-sm">
+              <Link to="/forgot-password" className="font-semibold text-indigo-600 hover:text-indigo-700">Forgot password?</Link>
+            </p>
             <Button type="submit" className="w-full" disabled={loading}>
               {loading ? 'Signing in...' : 'Sign in'}
               {!loading && <ArrowRight size={17} />}

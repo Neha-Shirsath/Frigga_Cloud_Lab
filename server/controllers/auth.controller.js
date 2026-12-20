@@ -1,9 +1,32 @@
 const bcrypt = require('bcryptjs')
+const { createHash, randomBytes } = require('node:crypto')
 const jwt = require('jsonwebtoken')
+const emailService = require('../services/email.service')
 const User = require('../models/User')
 
 const BCRYPT_SALT_ROUNDS = 12
+const PASSWORD_MIN_LENGTH = 8
+const PASSWORD_VALIDATION_MESSAGE = 'Password must be at least 8 characters long and cannot be blank.'
+const PASSWORD_RESET_TTL_MS = 30 * 60 * 1000
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+const PASSWORD_RESET_MESSAGE = 'If an account exists for that email, password reset instructions will be sent.'
+const INVALID_RESET_TOKEN_MESSAGE = 'This password reset link is invalid or has expired.'
+
+function hashResetToken(token) {
+  return createHash('sha256').update(token).digest('hex')
+}
+
+function isValidNewPassword(password) {
+  return (
+    typeof password === 'string' &&
+    password.length >= PASSWORD_MIN_LENGTH &&
+    Boolean(password.trim())
+  )
+}
+
+function sendPasswordResetResponse(res) {
+  return res.status(202).json({ success: true, message: PASSWORD_RESET_MESSAGE })
+}
 
 async function login(req, res) {
   const { email, password } = req.body || {}
@@ -50,7 +73,11 @@ async function login(req, res) {
       throw new Error('JWT_SECRET is not configured.')
     }
 
-    const token = jwt.sign({ sub: user.id }, jwtSecret, { expiresIn: '7d' })
+    const token = jwt.sign(
+      { sub: user.id, ver: user.authVersion || 0 },
+      jwtSecret,
+      { expiresIn: '7d' },
+    )
 
     return res.status(200).json({
       success: true,
@@ -99,7 +126,7 @@ async function register(req, res) {
     })
   }
 
-  if (password.length < 8) {
+  if (password.length < PASSWORD_MIN_LENGTH) {
     return res.status(400).json({
       success: false,
       message: 'Password must be at least 8 characters long.',
@@ -155,4 +182,188 @@ function getCurrentUser(req, res) {
   })
 }
 
-module.exports = { getCurrentUser, login, register }
+async function forgotPassword(req, res) {
+  if (!emailService.isConfigured()) {
+    return res.status(503).json({
+      success: false,
+      message: 'Password recovery is temporarily unavailable because email delivery is not configured.',
+    })
+  }
+
+  const email = req.body?.email
+  if (typeof email !== 'string' || !EMAIL_PATTERN.test(email.trim().toLowerCase())) {
+    return sendPasswordResetResponse(res)
+  }
+
+  try {
+    const user = await User.findOne({ email: email.trim().toLowerCase() })
+    if (!user || user.isActive === false) {
+      return sendPasswordResetResponse(res)
+    }
+
+    const token = randomBytes(32).toString('base64url')
+    const tokenHash = hashResetToken(token)
+    const expiresAt = new Date(Date.now() + PASSWORD_RESET_TTL_MS)
+    const updateResult = await User.updateOne(
+      { _id: user._id },
+      {
+        $set: {
+          passwordResetTokenHash: tokenHash,
+          passwordResetExpires: expiresAt,
+        },
+      },
+    )
+
+    if (updateResult.matchedCount === 0) {
+      return sendPasswordResetResponse(res)
+    }
+
+    const resetUrl = new URL('/reset-password', process.env.CLIENT_URL || 'http://localhost:5173')
+    resetUrl.hash = new URLSearchParams({ token }).toString()
+
+    try {
+      await emailService.sendPasswordResetEmail({
+        to: user.email,
+        resetUrl: resetUrl.toString(),
+      })
+    } catch (error) {
+      console.error('Password reset email delivery failed.', error.name)
+      try {
+        await User.updateOne(
+          { _id: user._id, passwordResetTokenHash: tokenHash },
+          { $unset: { passwordResetTokenHash: 1, passwordResetExpires: 1 } },
+        )
+      } catch (cleanupError) {
+        console.error('Password reset token cleanup failed.', cleanupError.name)
+      }
+    }
+
+    return sendPasswordResetResponse(res)
+  } catch (error) {
+    console.error('Password reset request failed.', error.name)
+    return res.status(500).json({
+      success: false,
+      message: 'Unable to process the password recovery request at this time.',
+    })
+  }
+}
+
+async function resetPassword(req, res) {
+  const { token, newPassword } = req.body || {}
+  if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(token)) {
+    return res.status(400).json({
+      success: false,
+      message: INVALID_RESET_TOKEN_MESSAGE,
+    })
+  }
+  if (!isValidNewPassword(newPassword)) {
+    return res.status(400).json({
+      success: false,
+      message: PASSWORD_VALIDATION_MESSAGE,
+    })
+  }
+
+  try {
+    const passwordHash = await bcrypt.hash(newPassword, BCRYPT_SALT_ROUNDS)
+    const user = await User.findOneAndUpdate(
+      {
+        passwordResetTokenHash: hashResetToken(token),
+        passwordResetExpires: { $gt: new Date() },
+        isActive: { $ne: false },
+      },
+      {
+        $set: { password: passwordHash },
+        $unset: { passwordResetTokenHash: 1, passwordResetExpires: 1 },
+        $inc: { authVersion: 1 },
+      },
+      { runValidators: true },
+    )
+
+    if (!user) {
+      return res.status(400).json({
+        success: false,
+        message: INVALID_RESET_TOKEN_MESSAGE,
+      })
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: 'Password reset successfully. Please sign in with your new password.',
+    })
+  } catch (error) {
+    console.error('Password reset failed.', error.name)
+    return res.status(500).json({
+      success: false,
+      message: 'Unable to reset the password at this time.',
+    })
+  }
+}
+
+async function changePassword(req, res) {
+  const { currentPassword, newPassword } = req.body || {}
+  if (typeof currentPassword !== 'string' || !currentPassword) {
+    return res.status(400).json({
+      success: false,
+      message: 'Current password is required.',
+    })
+  }
+  if (!isValidNewPassword(newPassword)) {
+    return res.status(400).json({
+      success: false,
+      message: PASSWORD_VALIDATION_MESSAGE,
+    })
+  }
+
+  try {
+    const user = await User.findById(req.user.id).select('+password')
+    if (!user || !(await bcrypt.compare(currentPassword, user.password))) {
+      return res.status(400).json({
+        success: false,
+        message: 'Current password is incorrect.',
+      })
+    }
+    if (await bcrypt.compare(newPassword, user.password)) {
+      return res.status(400).json({
+        success: false,
+        message: 'New password must be different from the current password.',
+      })
+    }
+
+    const passwordHash = await bcrypt.hash(newPassword, BCRYPT_SALT_ROUNDS)
+    const updateResult = await User.updateOne(
+      { _id: user._id, password: user.password },
+      {
+        $set: { password: passwordHash },
+        $unset: { passwordResetTokenHash: 1, passwordResetExpires: 1 },
+        $inc: { authVersion: 1 },
+      },
+      { runValidators: true },
+    )
+    if (updateResult.modifiedCount !== 1) {
+      return res.status(409).json({
+        success: false,
+        message: 'The password changed during this request. Please try again.',
+      })
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: 'Password changed successfully. Please sign in again.',
+    })
+  } catch (error) {
+    console.error('Password change failed.', error.name)
+    return res.status(500).json({
+      success: false,
+      message: 'Unable to change the password at this time.',
+    })
+  }
+}
+
+module.exports = {
+  changePassword,
+  forgotPassword,
+  getCurrentUser,
+  login,
+  register,
+  resetPassword,
+}
