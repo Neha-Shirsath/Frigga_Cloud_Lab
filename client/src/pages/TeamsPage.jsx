@@ -1,9 +1,14 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { ArrowUpRight, Edit3, Plus, Trash2, UserPlus, UsersRound, X } from 'lucide-react'
-import { Button, EmptyState, ErrorNotice, Field, LoadingState, Modal, PageHeader, RetryState } from '../components/ui'
+import { Button, EmptyState, ErrorNotice, Field, LoadingState, Modal, PageHeader, RetryState, TextAreaField } from '../components/ui'
 import { useAuth } from '../context/AuthContext'
 import api from '../services/api'
 import { getErrorMessage, getId, initials } from '../utils/data'
+
+async function fetchTeams() {
+  const { data } = await api.get('/teams')
+  return data.teams || []
+}
 
 export default function TeamsPage() {
   const { user } = useAuth()
@@ -26,24 +31,23 @@ export default function TeamsPage() {
   const [memberError, setMemberError] = useState('')
   const [memberBusy, setMemberBusy] = useState(false)
 
-  async function loadTeams() {
+  const loadTeams = useCallback(async () => {
     setLoading(true)
     setError('')
     try {
-      const { data } = await api.get('/teams')
-      setTeams(data.teams || [])
+      setTeams(await fetchTeams())
     } catch (requestError) {
       setError(getErrorMessage(requestError, 'Could not load teams.'))
     } finally {
       setLoading(false)
     }
-  }
+  }, [])
 
   useEffect(() => {
     let active = true
-    api.get('/teams')
-      .then(({ data }) => {
-        if (active) setTeams(data.teams || [])
+    fetchTeams()
+      .then((teams) => {
+        if (active) setTeams(teams)
       })
       .catch((requestError) => {
         if (active) setError(getErrorMessage(requestError, 'Could not load teams.'))
@@ -202,10 +206,14 @@ export default function TeamsPage() {
           <form className="space-y-4" onSubmit={createTeam}>
             <ErrorNotice message={formError} onDismiss={() => setFormError('')} />
             <Field label="Team name" value={teamName} onChange={(event) => setTeamName(event.target.value)} placeholder="e.g. Product team" maxLength={100} required autoFocus />
-            <label className="block">
-              <span className="mb-1.5 block text-sm font-medium text-slate-700">Description</span>
-              <textarea className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm outline-none focus:border-indigo-400 focus:ring-4 focus:ring-indigo-100" rows={3} maxLength={1000} value={description} onChange={(event) => setDescription(event.target.value)} placeholder="What is this team working on?" />
-            </label>
+            <TextAreaField
+              label="Description"
+              rows={3}
+              maxLength={1000}
+              value={description}
+              onChange={(event) => setDescription(event.target.value)}
+              placeholder="What is this team working on?"
+            />
             <div className="flex justify-end gap-2 border-t border-slate-100 pt-4">
               <Button variant="secondary" onClick={() => setCreateOpen(false)}>Cancel</Button>
               <Button type="submit" disabled={saving}>{saving ? 'Creating...' : 'Create team'}</Button>
@@ -232,16 +240,13 @@ export default function TeamsPage() {
                 required
                 autoFocus
               />
-              <label className="block">
-                <span className="mb-1.5 block text-sm font-medium text-slate-700">Description</span>
-                <textarea
-                  className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm outline-none focus:border-indigo-400 focus:ring-4 focus:ring-indigo-100"
-                  rows={3}
-                  maxLength={1000}
-                  value={teamEditValues.description}
-                  onChange={(event) => setTeamEditValues((current) => ({ ...current, description: event.target.value }))}
-                />
-              </label>
+              <TextAreaField
+                label="Description"
+                rows={3}
+                maxLength={1000}
+                value={teamEditValues.description}
+                onChange={(event) => setTeamEditValues((current) => ({ ...current, description: event.target.value }))}
+              />
               <div className="flex justify-end gap-2 border-t border-slate-100 pt-4">
                 <Button variant="secondary" onClick={() => setEditingTeam(false)}>Cancel</Button>
                 <Button type="submit" disabled={teamEditBusy}>{teamEditBusy ? 'Saving...' : 'Save changes'}</Button>

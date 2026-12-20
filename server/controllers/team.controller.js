@@ -5,6 +5,7 @@ const Task = require('../models/Task')
 const Team = require('../models/Team')
 const User = require('../models/User')
 const { createNotification } = require('../services/notification.service')
+const { isValidObjectId } = require('../utils/validation')
 
 const MAX_TEAM_NAME_LENGTH = 100
 const MAX_DESCRIPTION_LENGTH = 1000
@@ -12,10 +13,6 @@ const POPULATE_TEAM = [
   { path: 'owner', select: 'name email role' },
   { path: 'members', select: 'name email role' },
 ]
-
-function isValidObjectId(value) {
-  return typeof value === 'string' && mongoose.isValidObjectId(value)
-}
 
 function isTeamOwner(team, userId) {
   return team.owner.toString() === userId

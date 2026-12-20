@@ -5,6 +5,7 @@ const Task = require('../models/Task')
 const Team = require('../models/Team')
 const User = require('../models/User')
 const { createNotification } = require('../services/notification.service')
+const { isValidObjectId } = require('../utils/validation')
 
 const TASK_STATUSES = ['todo', 'in-progress', 'completed']
 const TASK_PRIORITIES = ['low', 'medium', 'high']
@@ -14,10 +15,6 @@ const POPULATE_TASK = [
   { path: 'assignedTo', select: 'name email role' },
   { path: 'createdBy', select: 'name email role' },
 ]
-
-function isValidObjectId(value) {
-  return typeof value === 'string' && mongoose.isValidObjectId(value)
-}
 
 function isTeamMember(team, userId) {
   return (

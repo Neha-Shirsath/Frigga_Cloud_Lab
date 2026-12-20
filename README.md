@@ -88,6 +88,7 @@ TeamSync/
     ├── models/               # Mongoose schemas
     ├── routes/               # Health, auth, team, task, comment, notification
     ├── services/             # Notification helper service
+    ├── utils/                # Shared ObjectId validation
     ├── app.js                # Middleware and route mounting
     └── server.js             # Environment loading and startup
 ```

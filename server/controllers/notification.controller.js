@@ -1,15 +1,11 @@
-const mongoose = require('mongoose')
 const Notification = require('../models/Notification')
 const { createNotification } = require('../services/notification.service')
+const { isValidObjectId } = require('../utils/validation')
 
 const DEFAULT_PAGE = 1
 const DEFAULT_LIMIT = 20
 const MAX_LIMIT = 100
 const POPULATE_SENDER = { path: 'sender', select: 'name email role' }
-
-function isValidObjectId(value) {
-  return typeof value === 'string' && mongoose.isValidObjectId(value)
-}
 
 function sendDatabaseError(res, error, action) {
   console.error(`Notification ${action} failed.`, error.name)

@@ -1,15 +1,11 @@
-const mongoose = require('mongoose')
 const Comment = require('../models/Comment')
 const Task = require('../models/Task')
 const Team = require('../models/Team')
 const { createNotifications } = require('../services/notification.service')
+const { isValidObjectId } = require('../utils/validation')
 
 const MAX_COMMENT_LENGTH = 2000
 const POPULATE_AUTHOR = { path: 'author', select: 'name email role' }
-
-function isValidObjectId(value) {
-  return typeof value === 'string' && mongoose.isValidObjectId(value)
-}
 
 function isTeamMember(team, userId) {
   return (
