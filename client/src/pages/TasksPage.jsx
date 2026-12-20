@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { ArrowUpRight, CheckSquare2, Edit3, Plus, Trash2 } from 'lucide-react'
 import { Link } from 'react-router-dom'
-import { Button, EmptyState, ErrorNotice, LoadingState, Modal, PageHeader, RetryState, SelectField, StatusBadge } from '../components/ui'
+import { Button, EmptyState, ErrorNotice, LoadingState, Modal, PageHeader, PaginationControls, RetryState, SelectField, StatusBadge } from '../components/ui'
 import TaskForm from '../components/TaskForm'
 import api from '../services/api'
 import { formatDate, getErrorMessage, getId } from '../utils/data'
@@ -19,6 +19,9 @@ export default function TasksPage() {
   const [teamReloadKey, setTeamReloadKey] = useState(0)
   const [taskReloadKey, setTaskReloadKey] = useState(0)
   const [filter, setFilter] = useState('all')
+  const [sort, setSort] = useState('createdAt:desc')
+  const [page, setPage] = useState(1)
+  const [pagination, setPagination] = useState({ currentPage: 1, totalPages: 0, totalItems: 0 })
   const [formTask, setFormTask] = useState(null)
   const [formOpen, setFormOpen] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -52,10 +55,26 @@ export default function TasksPage() {
       setLoadingTasks(true)
       setTaskLoadError('')
       try {
-        const { data } = await api.get(`/teams/${teamId}/tasks`)
+        const [sortBy, sortOrder] = sort.split(':')
+        const params = {
+          page,
+          limit: 20,
+          sortBy,
+          sortOrder,
+          ...(filter === 'all' ? {} : { status: filter }),
+        }
+        const { data } = await api.get(`/teams/${teamId}/tasks`, { params })
         if (active) {
-          setTasks(data.tasks || [])
+          setTasks(data.data || [])
+          setPagination({
+            currentPage: data.currentPage,
+            totalPages: data.totalPages,
+            totalItems: data.totalItems,
+          })
           setLoadedTeamId(teamId)
+          if (data.totalPages > 0 && page > data.totalPages) {
+            setPage(data.totalPages)
+          }
         }
       } catch (requestError) {
         if (active) setTaskLoadError(getErrorMessage(requestError, 'Could not load tasks.'))
@@ -65,11 +84,13 @@ export default function TasksPage() {
     }
     loadTasks()
     return () => { active = false }
-  }, [teamId, taskReloadKey])
+  }, [teamId, taskReloadKey, filter, page, sort])
 
   const activeTeam = teams.find((team) => getId(team) === teamId)
   const currentTasks = loadedTeamId === teamId ? tasks : []
-  const visibleTasks = filter === 'all' ? currentTasks : currentTasks.filter((task) => task.status === filter)
+  const visiblePagination = loadedTeamId === teamId
+    ? pagination
+    : { currentPage: page, totalPages: 0, totalItems: 0 }
 
   async function saveTask(values) {
     setSaving(true)
@@ -81,14 +102,8 @@ export default function TasksPage() {
       }
       setFormOpen(false)
       setFormTask(null)
-      try {
-        const { data } = await api.get(`/teams/${teamId}/tasks`)
-        setTasks(data.tasks || [])
-        setLoadedTeamId(teamId)
-        setTaskLoadError('')
-      } catch (requestError) {
-        setTaskLoadError(`Task saved, but the task list could not be refreshed. ${getErrorMessage(requestError, 'Please try again.')}`)
-      }
+      if (!formTask) setPage(1)
+      setTaskReloadKey((current) => current + 1)
     } finally {
       setSaving(false)
     }
@@ -110,7 +125,7 @@ export default function TasksPage() {
     setError('')
     try {
       await api.delete(`/tasks/${getId(task)}`)
-      setTasks((current) => current.filter((item) => getId(item) !== getId(task)))
+      setTaskReloadKey((current) => current + 1)
     } catch (requestError) {
       setError(getErrorMessage(requestError, 'Could not delete this task.'))
     }
@@ -134,7 +149,10 @@ export default function TasksPage() {
         description="Plan the next step, make ownership clear, and keep work moving."
         actions={
           <>
-            <SelectField aria-label="Select team" className="min-w-44" value={teamId} disabled={loadingTeams || !teams.length} onChange={(event) => setTeamId(event.target.value)}>
+            <SelectField aria-label="Select team" className="min-w-44" value={teamId} disabled={loadingTeams || !teams.length} onChange={(event) => {
+              setTeamId(event.target.value)
+              setPage(1)
+            }}>
               {teams.length ? teams.map((team) => <option key={getId(team)} value={getId(team)}>{team.name}</option>) : <option value="">No teams</option>}
             </SelectField>
             <Button onClick={startCreate} disabled={!teamId}><Plus size={16} /> New task</Button>
@@ -158,16 +176,30 @@ export default function TasksPage() {
       ) : (
         <>
           <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
-            <p className="text-sm text-slate-500">{activeTeam ? <><span className="font-semibold text-slate-800">{activeTeam.name}</span> · {currentTasks.length} task{currentTasks.length === 1 ? '' : 's'}</> : 'Choose a team'}</p>
-            <div className="flex items-center gap-1 rounded-xl border border-slate-200 bg-white p-1">
+            <p className="text-sm text-slate-500">{activeTeam ? <><span className="font-semibold text-slate-800">{activeTeam.name}</span> · {visiblePagination.totalItems} task{visiblePagination.totalItems === 1 ? '' : 's'}</> : 'Choose a team'}</p>
+            <div className="flex flex-wrap items-center gap-2">
+              <SelectField aria-label="Sort tasks" className="min-w-40" value={sort} onChange={(event) => {
+                setSort(event.target.value)
+                setPage(1)
+              }}>
+                <option value="createdAt:desc">Newest first</option>
+                <option value="dueDate:asc">Due date</option>
+                <option value="title:asc">Title A–Z</option>
+                <option value="priority:desc">Priority</option>
+              </SelectField>
+              <div className="flex items-center gap-1 rounded-xl border border-slate-200 bg-white p-1">
               {[
                 ['all', 'All'],
                 ['todo', 'To do'],
                 ['in-progress', 'In progress'],
                 ['completed', 'Completed'],
               ].map(([value, label]) => (
-                <button key={value} onClick={() => setFilter(value)} className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${filter === value ? 'bg-indigo-600 text-white shadow-sm' : 'text-slate-500 hover:bg-slate-50 hover:text-slate-800'}`}>{label}</button>
+                <button key={value} onClick={() => {
+                  setFilter(value)
+                  setPage(1)
+                }} aria-pressed={filter === value} className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${filter === value ? 'bg-indigo-600 text-white shadow-sm' : 'text-slate-500 hover:bg-slate-50 hover:text-slate-800'}`}>{label}</button>
               ))}
+              </div>
             </div>
           </div>
 
@@ -181,13 +213,13 @@ export default function TasksPage() {
                 setTaskReloadKey((current) => current + 1)
               }}
             />
-          ) : visibleTasks.length ? (
+          ) : currentTasks.length ? (
             <div className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-sm shadow-slate-200/40">
               <div className="hidden grid-cols-[minmax(210px,1.5fr)_130px_140px_130px_110px] gap-3 border-b border-slate-100 bg-slate-50/70 px-5 py-3 text-[10px] font-bold uppercase tracking-[0.13em] text-slate-400 lg:grid">
                 <span>Task</span><span>Status</span><span>Assignee</span><span>Due date</span><span className="text-right">Actions</span>
               </div>
               <div className="divide-y divide-slate-100">
-                {visibleTasks.map((task) => (
+                {currentTasks.map((task) => (
                   <article key={getId(task)} className="grid gap-3 px-4 py-4 sm:px-5 lg:grid-cols-[minmax(210px,1.5fr)_130px_140px_130px_110px] lg:items-center">
                     <div className="min-w-0">
                       <Link to={`/tasks/${getId(task)}`} className="group inline-flex max-w-full items-center gap-1.5 text-sm font-semibold text-slate-800 hover:text-indigo-700">
@@ -219,6 +251,15 @@ export default function TasksPage() {
             </div>
           ) : (
             <EmptyState icon={CheckSquare2} title={filter === 'all' ? 'No tasks in this team yet' : `No ${filter.replace('-', ' ')} tasks`} description={filter === 'all' ? 'Create a task to give your team a clear next step.' : 'Try a different status filter or add a new task.'} action={filter === 'all' && <Button onClick={startCreate}><Plus size={16} /> Create first task</Button>} />
+          )}
+          {!loadingTasks && !taskLoadError && (
+            <PaginationControls
+              currentPage={visiblePagination.currentPage}
+              totalPages={visiblePagination.totalPages}
+              totalItems={visiblePagination.totalItems}
+              itemLabel="tasks"
+              onPageChange={setPage}
+            />
           )}
         </>
       )}

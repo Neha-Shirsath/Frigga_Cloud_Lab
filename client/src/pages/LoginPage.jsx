@@ -13,6 +13,7 @@ export default function LoginPage() {
   const navigate = useNavigate()
   const location = useLocation()
   const registered = location.state?.registered
+  const sessionExpired = location.state?.sessionExpired
 
   async function submit(event) {
     event.preventDefault()
@@ -44,6 +45,11 @@ export default function LoginPage() {
           {registered && (
             <div className="mb-5 flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
               <CheckCircle2 size={17} /> Account created. You can sign in now.
+            </div>
+          )}
+          {sessionExpired && (
+            <div className="mb-5 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800" role="status">
+              Your session has expired. Please sign in again.
             </div>
           )}
           <ErrorNotice message={error} />

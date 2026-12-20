@@ -6,11 +6,33 @@ const Team = require('../models/Team')
 const User = require('../models/User')
 const { createNotification } = require('../services/notification.service')
 const { isValidObjectId } = require('../utils/validation')
+const {
+  escapeRegex,
+  getPaginationMetadata,
+  hasOnlyAllowedQueryParams,
+  parsePagination,
+  parseSort,
+} = require('../utils/pagination')
 
 const TASK_STATUSES = ['todo', 'in-progress', 'completed']
 const TASK_PRIORITIES = ['low', 'medium', 'high']
 const MAX_TITLE_LENGTH = 200
 const MAX_DESCRIPTION_LENGTH = 5000
+const MAX_SEARCH_LENGTH = 100
+const TASK_LIST_QUERY_PARAMS = new Set([
+  'page',
+  'limit',
+  'status',
+  'priority',
+  'assignedTo',
+  'createdBy',
+  'dueAfter',
+  'dueBefore',
+  'search',
+  'sortBy',
+  'sortOrder',
+])
+const TASK_SORT_FIELDS = ['createdAt', 'updatedAt', 'dueDate', 'title', 'status', 'priority']
 const POPULATE_TASK = [
   { path: 'assignedTo', select: 'name email role' },
   { path: 'createdBy', select: 'name email role' },
@@ -207,15 +229,120 @@ async function getTeamTasks(req, res) {
       return
     }
 
-    const tasks = await Task.find({ team: team._id })
-      .populate(POPULATE_TASK)
-      .sort({ createdAt: -1 })
+    if (!hasOnlyAllowedQueryParams(req.query, TASK_LIST_QUERY_PARAMS)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Unsupported task list query parameter.',
+      })
+    }
 
-    return res.status(200).json({
+    const pagination = parsePagination(req.query)
+    if (!pagination) {
+      return res.status(400).json({
+        success: false,
+        message: 'Page must be a positive integer and limit must be between 1 and 100.',
+      })
+    }
+
+    const sorting = parseSort(req.query, {
+      fields: TASK_SORT_FIELDS,
+      defaultBy: 'createdAt',
+      defaultOrder: 'desc',
+    })
+    if (!sorting) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid task sort field or order.',
+      })
+    }
+
+    const filter = { team: team._id }
+    if (req.query.status !== undefined) {
+      if (!TASK_STATUSES.includes(req.query.status)) {
+        return res.status(400).json({ success: false, message: 'Invalid task status filter.' })
+      }
+      filter.status = req.query.status
+    }
+    if (req.query.priority !== undefined) {
+      if (!TASK_PRIORITIES.includes(req.query.priority)) {
+        return res.status(400).json({ success: false, message: 'Invalid task priority filter.' })
+      }
+      filter.priority = req.query.priority
+    }
+    if (req.query.assignedTo !== undefined) {
+      if (req.query.assignedTo === 'unassigned') {
+        filter.assignedTo = null
+      } else if (isValidObjectId(req.query.assignedTo)) {
+        filter.assignedTo = req.query.assignedTo
+      } else {
+        return res.status(400).json({ success: false, message: 'Invalid assignedTo filter.' })
+      }
+    }
+    if (req.query.createdBy !== undefined) {
+      if (!isValidObjectId(req.query.createdBy)) {
+        return res.status(400).json({ success: false, message: 'Invalid createdBy filter.' })
+      }
+      filter.createdBy = req.query.createdBy
+    }
+    if (req.query.search !== undefined) {
+      if (
+        typeof req.query.search !== 'string' ||
+        !req.query.search.trim() ||
+        req.query.search.trim().length > MAX_SEARCH_LENGTH
+      ) {
+        return res.status(400).json({
+          success: false,
+          message: `Search must be between 1 and ${MAX_SEARCH_LENGTH} characters.`,
+        })
+      }
+      const searchPattern = new RegExp(escapeRegex(req.query.search.trim()), 'i')
+      filter.$or = [
+        { title: searchPattern },
+        { description: searchPattern },
+      ]
+    }
+
+    const dueDateFilter = {}
+    for (const [parameter, operator] of [['dueAfter', '$gte'], ['dueBefore', '$lte']]) {
+      if (req.query[parameter] !== undefined) {
+        const date = new Date(req.query[parameter])
+        if (typeof req.query[parameter] !== 'string' || !req.query[parameter] || Number.isNaN(date.getTime())) {
+          return res.status(400).json({ success: false, message: `Invalid ${parameter} filter.` })
+        }
+        dueDateFilter[operator] = date
+      }
+    }
+    if (
+      dueDateFilter.$gte &&
+      dueDateFilter.$lte &&
+      dueDateFilter.$gte > dueDateFilter.$lte
+    ) {
+      return res.status(400).json({ success: false, message: 'dueAfter must not be later than dueBefore.' })
+    }
+    if (Object.keys(dueDateFilter).length) {
+      filter.dueDate = dueDateFilter
+    }
+
+    const [tasks, totalItems] = await Promise.all([
+      Task.find(filter)
+        .populate(POPULATE_TASK)
+        .sort(sorting.sort)
+        .skip(pagination.skip)
+        .limit(pagination.limit),
+      Task.countDocuments(filter),
+    ])
+
+    const response = {
       success: true,
       message: 'Team tasks retrieved successfully.',
-      tasks,
-    })
+      data: tasks,
+      ...getPaginationMetadata(pagination.page, pagination.limit, totalItems),
+    }
+    if (Object.keys(req.query).length === 0) {
+      response.tasks = tasks
+    }
+
+    return res.status(200).json(response)
   } catch (error) {
     return sendDatabaseError(res, error, 'load')
   }
@@ -345,6 +472,11 @@ async function deleteTask(req, res) {
         return
       }
 
+      if (!isTeamMember(team, req.user.id)) {
+        deletionResult = 'forbidden'
+        return
+      }
+
       const isCreator = task.createdBy.toString() === req.user.id
       const isOwner = team.owner.toString() === req.user.id
       if (!isCreator && !isOwner) {
@@ -369,7 +501,7 @@ async function deleteTask(req, res) {
   if (deletionResult === 'forbidden') {
     return res.status(403).json({
       success: false,
-      message: 'Only the task creator or team owner can delete this task.',
+      message: 'Only a team member who created the task or the team owner can delete this task.',
     })
   }
 

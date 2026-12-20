@@ -114,6 +114,44 @@ export function RetryState({ title, message, onRetry }) {
   )
 }
 
+export function PaginationControls({
+  currentPage,
+  totalPages,
+  totalItems,
+  itemLabel = 'items',
+  onPageChange,
+}) {
+  const displayedPages = Math.max(totalPages, 1)
+
+  return (
+    <nav className="flex flex-wrap items-center justify-between gap-3 py-4" aria-label={`${itemLabel} pagination`}>
+      <p className="text-sm text-slate-500" aria-live="polite">
+        {totalItems} {itemLabel} · Page {currentPage} of {displayedPages}
+      </p>
+      <div className="flex gap-2">
+        <Button
+          variant="secondary"
+          className="min-h-9 px-3 py-1.5"
+          onClick={() => onPageChange(currentPage - 1)}
+          disabled={currentPage <= 1}
+          aria-label={`Previous ${itemLabel} page`}
+        >
+          Previous
+        </Button>
+        <Button
+          variant="secondary"
+          className="min-h-9 px-3 py-1.5"
+          onClick={() => onPageChange(currentPage + 1)}
+          disabled={currentPage >= totalPages}
+          aria-label={`Next ${itemLabel} page`}
+        >
+          Next
+        </Button>
+      </div>
+    </nav>
+  )
+}
+
 export function EmptyState({ icon: Icon, title, description, action }) {
   return (
     <div className="flex min-h-64 flex-col items-center justify-center rounded-2xl border border-dashed border-slate-300 bg-white px-6 text-center">

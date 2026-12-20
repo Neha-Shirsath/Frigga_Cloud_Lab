@@ -29,4 +29,7 @@ const teamSchema = new mongoose.Schema(
   { timestamps: true },
 )
 
+teamSchema.index({ owner: 1 })
+teamSchema.index({ members: 1 })
+
 module.exports = mongoose.model('Team', teamSchema)

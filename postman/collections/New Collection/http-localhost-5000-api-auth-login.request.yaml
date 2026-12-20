@@ -1,17 +1,15 @@
 $kind: http-request
-name: "\thttp://localhost:5000/api/auth/login"
-description: ""
-url: "\thttp://localhost:5000/api/auth/login"
+name: "http://localhost:5000/api/auth/login"
+description: "Set test_email and test_password in a local Postman environment. Do not commit real credentials."
+url: "http://localhost:5000/api/auth/login"
 method: POST
 headers:
   Content-Type: application/json
 body:
   type: json
-  content: "{\r
-
-    \    \"email\": \"neha.test@gmail.com\",\r
-
-    \    \"password\": \"Neha@123\"\r
-
-    }"
+  content: |-
+    {
+      "email": "{{test_email}}",
+      "password": "{{test_password}}"
+    }
 order: 1000

@@ -1,5 +1,6 @@
 const jwt = require('jsonwebtoken')
 const User = require('../models/User')
+const { isValidObjectId } = require('../utils/validation')
 
 async function authenticateToken(req, res, next) {
   const authorization = req.get('Authorization')
@@ -31,7 +32,12 @@ async function authenticateToken(req, res, next) {
     })
   }
 
-  if (typeof payload !== 'object' || typeof payload.sub !== 'string') {
+  if (
+    typeof payload !== 'object' ||
+    payload === null ||
+    typeof payload.sub !== 'string' ||
+    !isValidObjectId(payload.sub)
+  ) {
     return res.status(401).json({
       success: false,
       message: 'Invalid or expired token.',

@@ -3,8 +3,27 @@ const Task = require('../models/Task')
 const Team = require('../models/Team')
 const { createNotifications } = require('../services/notification.service')
 const { isValidObjectId } = require('../utils/validation')
+const {
+  escapeRegex,
+  getPaginationMetadata,
+  hasOnlyAllowedQueryParams,
+  parsePagination,
+  parseSort,
+} = require('../utils/pagination')
 
 const MAX_COMMENT_LENGTH = 2000
+const MAX_SEARCH_LENGTH = 100
+const COMMENT_LIST_QUERY_PARAMS = new Set([
+  'page',
+  'limit',
+  'authorId',
+  'createdAfter',
+  'createdBefore',
+  'search',
+  'sortBy',
+  'sortOrder',
+])
+const COMMENT_SORT_FIELDS = ['createdAt', 'updatedAt', 'content']
 const POPULATE_AUTHOR = { path: 'author', select: 'name email role' }
 
 function isTeamMember(team, userId) {
@@ -140,18 +159,101 @@ async function getTaskComments(req, res) {
       return
     }
 
-    const comments = await Comment.find({
+    if (!hasOnlyAllowedQueryParams(req.query, COMMENT_LIST_QUERY_PARAMS)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Unsupported comment list query parameter.',
+      })
+    }
+
+    const pagination = parsePagination(req.query)
+    if (!pagination) {
+      return res.status(400).json({
+        success: false,
+        message: 'Page must be a positive integer and limit must be between 1 and 100.',
+      })
+    }
+
+    const sorting = parseSort(req.query, {
+      fields: COMMENT_SORT_FIELDS,
+      defaultBy: 'createdAt',
+      defaultOrder: 'asc',
+    })
+    if (!sorting) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid comment sort field or order.',
+      })
+    }
+
+    const filter = {
       task: access.task._id,
       team: access.team._id,
-    })
-      .populate(POPULATE_AUTHOR)
-      .sort({ createdAt: 1 })
+    }
+    if (req.query.authorId !== undefined) {
+      if (!isValidObjectId(req.query.authorId)) {
+        return res.status(400).json({ success: false, message: 'Invalid authorId filter.' })
+      }
+      filter.author = req.query.authorId
+    }
+    if (req.query.search !== undefined) {
+      if (
+        typeof req.query.search !== 'string' ||
+        !req.query.search.trim() ||
+        req.query.search.trim().length > MAX_SEARCH_LENGTH
+      ) {
+        return res.status(400).json({
+          success: false,
+          message: `Search must be between 1 and ${MAX_SEARCH_LENGTH} characters.`,
+        })
+      }
+      filter.content = new RegExp(escapeRegex(req.query.search.trim()), 'i')
+    }
 
-    return res.status(200).json({
+    const createdAtFilter = {}
+    for (const [parameter, operator] of [['createdAfter', '$gte'], ['createdBefore', '$lte']]) {
+      if (req.query[parameter] !== undefined) {
+        const date = new Date(req.query[parameter])
+        if (typeof req.query[parameter] !== 'string' || !req.query[parameter] || Number.isNaN(date.getTime())) {
+          return res.status(400).json({ success: false, message: `Invalid ${parameter} filter.` })
+        }
+        createdAtFilter[operator] = date
+      }
+    }
+    if (
+      createdAtFilter.$gte &&
+      createdAtFilter.$lte &&
+      createdAtFilter.$gte > createdAtFilter.$lte
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: 'createdAfter must not be later than createdBefore.',
+      })
+    }
+    if (Object.keys(createdAtFilter).length) {
+      filter.createdAt = createdAtFilter
+    }
+
+    const [comments, totalItems] = await Promise.all([
+      Comment.find(filter)
+        .populate(POPULATE_AUTHOR)
+        .sort(sorting.sort)
+        .skip(pagination.skip)
+        .limit(pagination.limit),
+      Comment.countDocuments(filter),
+    ])
+
+    const response = {
       success: true,
       message: 'Task comments retrieved successfully.',
-      comments,
-    })
+      data: comments,
+      ...getPaginationMetadata(pagination.page, pagination.limit, totalItems),
+    }
+    if (Object.keys(req.query).length === 0) {
+      response.comments = comments
+    }
+
+    return res.status(200).json(response)
   } catch (error) {
     return sendDatabaseError(res, error, 'load')
   }

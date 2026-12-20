@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { ArrowRight, CheckCircle2, CircleDashed, Clock3, Plus, UsersRound } from 'lucide-react'
 import { Link, useNavigate } from 'react-router-dom'
 import { Button, EmptyState, LoadingState, PageHeader, RetryState, StatusBadge } from '../components/ui'
+import { useAuth } from '../context/AuthContext'
 import api from '../services/api'
 import { formatDate, getErrorMessage, getId } from '../utils/data'
 
@@ -30,7 +31,9 @@ export default function DashboardPage() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [reloadKey, setReloadKey] = useState(0)
-  const [summary, setSummary] = useState({ teams: [], tasks: [] })
+  const [summary, setSummary] = useState(null)
+  const summaryRequestRef = useRef(null)
+  const { token } = useAuth()
   const navigate = useNavigate()
 
   useEffect(() => {
@@ -39,16 +42,22 @@ export default function DashboardPage() {
       setLoading(true)
       setError('')
       try {
-        const { data } = await api.get('/teams')
-        const teams = data.teams || []
-        const taskResponses = await Promise.all(
-          teams.map((team) => api.get(`/teams/${getId(team)}/tasks`)),
-        )
+        const requestKey = `${token}:${reloadKey}`
+        let request = summaryRequestRef.current
+        if (!request || request.key !== requestKey) {
+          const promise = api.get('/dashboard/summary')
+          request = { key: requestKey, promise }
+          summaryRequestRef.current = request
+          const clearRequest = () => {
+            if (summaryRequestRef.current === request) {
+              summaryRequestRef.current = null
+            }
+          }
+          promise.then(clearRequest, clearRequest)
+        }
+        const { data } = await request.promise
         if (active) {
-          setSummary({
-            teams,
-            tasks: taskResponses.flatMap((response) => response.data.tasks || []),
-          })
+          setSummary(data.summary)
         }
       } catch (requestError) {
         if (active) setError(getErrorMessage(requestError, 'Could not load your workspace.'))
@@ -58,14 +67,11 @@ export default function DashboardPage() {
     }
     loadDashboard()
     return () => { active = false }
-  }, [reloadKey])
+  }, [reloadKey, token])
 
-  const { teams, tasks } = summary
-  const pending = tasks.filter((task) => task.status === 'todo').length
-  const inProgress = tasks.filter((task) => task.status === 'in-progress').length
-  const completed = tasks.filter((task) => task.status === 'completed').length
+  const teams = summary?.teams || []
+  const recentTasks = summary?.recentTasks || []
   const teamNames = Object.fromEntries(teams.map((team) => [getId(team), team.name]))
-  const recentTasks = [...tasks].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt)).slice(0, 5)
 
   return (
     <>
@@ -88,11 +94,11 @@ export default function DashboardPage() {
       ) : (
         <>
           <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
-            <StatCard label="Total teams" value={teams.length} note="Teams you belong to" icon={UsersRound} tone="indigo" />
-            <StatCard label="Total tasks" value={tasks.length} note="Across all your teams" icon={CircleDashed} tone="blue" />
-            <StatCard label="To do" value={pending} note="Ready to be picked up" icon={CircleDashed} tone="amber" />
-            <StatCard label="In progress" value={inProgress} note="Currently being worked on" icon={Clock3} tone="blue" />
-            <StatCard label="Completed" value={completed} note="Tasks marked complete" icon={CheckCircle2} tone="emerald" />
+            <StatCard label="Total teams" value={summary.totalTeams} note="Teams you belong to" icon={UsersRound} tone="indigo" />
+            <StatCard label="Total tasks" value={summary.totalTasks} note="Across all your teams" icon={CircleDashed} tone="blue" />
+            <StatCard label="To do" value={summary.pendingTasks} note="Ready to be picked up" icon={CircleDashed} tone="amber" />
+            <StatCard label="In progress" value={summary.inProgressTasks} note="Currently being worked on" icon={Clock3} tone="blue" />
+            <StatCard label="Completed" value={summary.completedTasks} note="Tasks marked complete" icon={CheckCircle2} tone="emerald" />
           </section>
 
           <section className="mt-7 grid gap-6 xl:grid-cols-[1.55fr_0.85fr]">
@@ -100,7 +106,7 @@ export default function DashboardPage() {
               <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4 sm:px-6">
                 <div>
                   <h2 className="font-bold text-slate-900">Recent tasks</h2>
-                  <p className="mt-0.5 text-xs text-slate-400">Latest work across your teams</p>
+                  <p className="mt-0.5 text-xs text-slate-400">Recently updated across your teams</p>
                 </div>
                 <Link to="/tasks" className="inline-flex items-center gap-1 text-sm font-semibold text-indigo-600 hover:text-indigo-700">All tasks <ArrowRight size={15} /></Link>
               </div>
@@ -114,7 +120,7 @@ export default function DashboardPage() {
                         <span className="mt-1 block text-xs text-slate-400">{teamNames[getId(task.team)] || 'Team'} · {task.assignedTo?.name || 'Unassigned'}</span>
                       </span>
                       <span className="hidden sm:block"><StatusBadge status={task.status} /></span>
-                      <span className="hidden w-24 text-right text-xs text-slate-400 lg:block">{formatDate(task.dueDate)}</span>
+                      <span className="hidden w-24 text-right text-xs text-slate-400 lg:block">Updated {formatDate(task.updatedAt)}</span>
                     </Link>
                   ))}
                 </div>
@@ -137,7 +143,7 @@ export default function DashboardPage() {
                       <span className="grid h-10 w-10 place-items-center rounded-xl bg-violet-50 text-sm font-bold text-violet-700">{team.name?.slice(0, 1).toUpperCase() || 'T'}</span>
                       <span className="min-w-0 flex-1">
                         <span className="block truncate text-sm font-semibold text-slate-800">{team.name}</span>
-                        <span className="text-xs text-slate-400">{team.members?.length || 0} members</span>
+                        <span className="text-xs text-slate-400">{team.memberCount} members</span>
                       </span>
                       <ArrowRight size={16} className="text-slate-300" />
                     </Link>

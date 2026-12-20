@@ -1,16 +1,24 @@
 require('dotenv').config()
 
-const app = require('./app')
-const { connectDB, logMongoConnectionError } = require('./config/db')
-
-const port = Number(process.env.PORT) || 5000
+const { validateEnvironment } = require('./config/environment')
 
 async function startServer() {
+  let configuration
   try {
-    await connectDB()
+    configuration = validateEnvironment()
+  } catch (error) {
+    console.error('Server configuration error:', error.message)
+    process.exitCode = 1
+    return
+  }
 
-    app.listen(port, () => {
-      console.log(`TeamSync API listening on http://localhost:${port}`)
+  const { connectDB, logMongoConnectionError } = require('./config/db')
+  try {
+    await connectDB(configuration.mongoUri)
+
+    const app = require('./app')
+    app.listen(configuration.port, () => {
+      console.log(`TeamSync API listening on http://localhost:${configuration.port}`)
     })
   } catch (error) {
     logMongoConnectionError(error)
@@ -18,4 +26,8 @@ async function startServer() {
   }
 }
 
-startServer()
+if (require.main === module) {
+  startServer()
+}
+
+module.exports = { startServer }

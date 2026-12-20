@@ -1,15 +1,24 @@
 import { useEffect, useState } from 'react'
 import { ArrowLeft, CalendarDays, CheckCircle2, MessageSquare, Send, UserRound } from 'lucide-react'
 import { Link, useParams } from 'react-router-dom'
-import { Button, EmptyState, ErrorNotice, LoadingState, RetryState, StatusBadge, TextAreaField } from '../components/ui'
+import { Button, EmptyState, ErrorNotice, Field, LoadingState, PaginationControls, RetryState, StatusBadge, TextAreaField } from '../components/ui'
 import api from '../services/api'
 import { formatDate, getErrorMessage, getId, initials } from '../utils/data'
 
 export default function TaskDetailsPage() {
   const { taskId } = useParams()
+  return <TaskDetailsContent key={taskId} taskId={taskId} />
+}
+
+function TaskDetailsContent({ taskId }) {
   const [task, setTask] = useState(null)
   const [comments, setComments] = useState([])
   const [commentText, setCommentText] = useState('')
+  const [commentSearchDraft, setCommentSearchDraft] = useState('')
+  const [commentSearch, setCommentSearch] = useState('')
+  const [commentPage, setCommentPage] = useState(1)
+  const [commentReloadKey, setCommentReloadKey] = useState(0)
+  const [commentPagination, setCommentPagination] = useState({ currentPage: 1, totalPages: 0, totalItems: 0 })
   const [loading, setLoading] = useState(true)
   const [commentsLoading, setCommentsLoading] = useState(false)
   const [posting, setPosting] = useState(false)
@@ -21,21 +30,10 @@ export default function TaskDetailsPage() {
     async function loadDetails() {
       setLoading(true)
       setError('')
-      setCommentsError('')
       try {
-        const [taskResult, commentsResult] = await Promise.allSettled([
-          api.get(`/tasks/${taskId}`),
-          api.get(`/tasks/${taskId}/comments`),
-        ])
-        if (taskResult.status === 'rejected') throw taskResult.reason
+        const { data } = await api.get(`/tasks/${taskId}`)
         if (active) {
-          setTask(taskResult.value.data.task)
-          if (commentsResult.status === 'fulfilled') {
-            setComments(commentsResult.value.data.comments || [])
-          } else {
-            setComments([])
-            setCommentsError(getErrorMessage(commentsResult.reason, 'Comments are unavailable right now.'))
-          }
+          setTask(data.task)
         }
       } catch (requestError) {
         if (active) setError(getErrorMessage(requestError, 'Could not load task details.'))
@@ -47,17 +45,50 @@ export default function TaskDetailsPage() {
     return () => { active = false }
   }, [taskId])
 
-  async function reloadComments() {
-    setCommentsLoading(true)
-    setCommentsError('')
-    try {
-      const { data } = await api.get(`/tasks/${taskId}/comments`)
-      setComments(data.comments || [])
-    } catch (requestError) {
-      setCommentsError(getErrorMessage(requestError, 'Comments are unavailable right now.'))
-    } finally {
-      setCommentsLoading(false)
+  useEffect(() => {
+    let active = true
+    async function loadComments() {
+      setCommentsLoading(true)
+      setCommentsError('')
+      try {
+        const { data } = await api.get(`/tasks/${taskId}/comments`, {
+          params: {
+            page: commentPage,
+            limit: 20,
+            sortBy: 'createdAt',
+            sortOrder: 'desc',
+            ...(commentSearch ? { search: commentSearch } : {}),
+          },
+        })
+        if (active) {
+          setComments(data.data || [])
+          setCommentPagination({
+            currentPage: data.currentPage,
+            totalPages: data.totalPages,
+            totalItems: data.totalItems,
+          })
+          if (data.totalPages > 0 && commentPage > data.totalPages) {
+            setCommentPage(data.totalPages)
+          }
+        }
+      } catch (requestError) {
+        if (active) setCommentsError(getErrorMessage(requestError, 'Comments are unavailable right now.'))
+      } finally {
+        if (active) setCommentsLoading(false)
+      }
     }
+    loadComments()
+    return () => { active = false }
+  }, [taskId, commentPage, commentSearch, commentReloadKey])
+
+  function reloadComments() {
+    setCommentReloadKey((current) => current + 1)
+  }
+
+  function searchComments(event) {
+    event.preventDefault()
+    setCommentSearch(commentSearchDraft.trim())
+    setCommentPage(1)
   }
 
   async function addComment(event) {
@@ -66,9 +97,10 @@ export default function TaskDetailsPage() {
     setPosting(true)
     setError('')
     try {
-      const { data } = await api.post(`/tasks/${taskId}/comments`, { content: commentText.trim() })
-      setComments((current) => [...current, data.comment])
+      await api.post(`/tasks/${taskId}/comments`, { content: commentText.trim() })
       setCommentText('')
+      setCommentPage(1)
+      setCommentReloadKey((current) => current + 1)
     } catch (requestError) {
       setError(getErrorMessage(requestError, 'Could not add your comment.'))
     } finally {
@@ -114,10 +146,27 @@ export default function TaskDetailsPage() {
               <div className="mb-5 flex items-center justify-between">
                 <div>
                   <h2 className="font-bold text-slate-900">Discussion</h2>
-                  <p className="mt-0.5 text-xs text-slate-400">{comments.length} comment{comments.length === 1 ? '' : 's'}</p>
+                  <p className="mt-0.5 text-xs text-slate-400">{commentPagination.totalItems} comment{commentPagination.totalItems === 1 ? '' : 's'}</p>
                 </div>
                 <span className="grid h-10 w-10 place-items-center rounded-xl bg-indigo-50 text-indigo-600"><MessageSquare size={18} /></span>
               </div>
+              <form onSubmit={searchComments} className="mb-5 flex flex-wrap items-end gap-2">
+                <Field
+                  label="Search comments"
+                  type="search"
+                  value={commentSearchDraft}
+                  onChange={(event) => setCommentSearchDraft(event.target.value)}
+                  maxLength={100}
+                  placeholder="Find a comment"
+                  className="min-w-48 flex-1"
+                />
+                <Button type="submit" variant="secondary">Search</Button>
+                {commentSearch && <Button type="button" variant="ghost" onClick={() => {
+                  setCommentSearchDraft('')
+                  setCommentSearch('')
+                  setCommentPage(1)
+                }}>Clear</Button>}
+              </form>
               {commentsLoading ? <LoadingState label="Loading comments..." /> : commentsError ? (
                 <RetryState title="Comments could not be loaded" message={commentsError} onRetry={reloadComments} />
               ) : comments.length ? (
@@ -136,7 +185,16 @@ export default function TaskDetailsPage() {
                   ))}
                 </div>
               ) : (
-                <div className="mb-5"><EmptyState icon={MessageSquare} title="No comments yet" description="Start the conversation with your team." /></div>
+                <div className="mb-5"><EmptyState icon={MessageSquare} title={commentSearch ? 'No matching comments' : 'No comments yet'} description={commentSearch ? 'Try another search or clear the filter.' : 'Start the conversation with your team.'} /></div>
+              )}
+              {!commentsLoading && !commentsError && (
+                <PaginationControls
+                  currentPage={commentPagination.currentPage}
+                  totalPages={commentPagination.totalPages}
+                  totalItems={commentPagination.totalItems}
+                  itemLabel="comments"
+                  onPageChange={setCommentPage}
+                />
               )}
               <form onSubmit={addComment} className="border-t border-slate-100 pt-5">
                 <TextAreaField aria-label="Write a comment" placeholder="Share an update or ask a question..." value={commentText} onChange={(event) => setCommentText(event.target.value)} rows={3} maxLength={2000} required />
