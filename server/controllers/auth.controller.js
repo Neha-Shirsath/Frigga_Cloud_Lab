@@ -8,11 +8,15 @@ const BCRYPT_SALT_ROUNDS = 12
 const PASSWORD_MIN_LENGTH = 8
 const PASSWORD_VALIDATION_MESSAGE = 'Password must be at least 8 characters long and cannot be blank.'
 const PASSWORD_RESET_TTL_MS = 30 * 60 * 1000
+const EMAIL_VERIFICATION_TTL_MS = 24 * 60 * 60 * 1000
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 const PASSWORD_RESET_MESSAGE = 'If an account exists for that email, password reset instructions will be sent.'
 const INVALID_RESET_TOKEN_MESSAGE = 'This password reset link is invalid or has expired.'
+const REGISTRATION_MESSAGE = 'If an account can be created for this email, verification instructions will be sent.'
+const VERIFICATION_MESSAGE = 'If an account exists and needs verification, verification instructions will be sent.'
+const INVALID_VERIFICATION_TOKEN_MESSAGE = 'This verification link is invalid, expired, or already used.'
 
-function hashResetToken(token) {
+function hashToken(token) {
   return createHash('sha256').update(token).digest('hex')
 }
 
@@ -26,6 +30,56 @@ function isValidNewPassword(password) {
 
 function sendPasswordResetResponse(res) {
   return res.status(202).json({ success: true, message: PASSWORD_RESET_MESSAGE })
+}
+
+function sendRegistrationResponse(res) {
+  return res.status(202).json({ success: true, message: REGISTRATION_MESSAGE })
+}
+
+function sendVerificationResponse(res) {
+  return res.status(202).json({ success: true, message: VERIFICATION_MESSAGE })
+}
+
+async function issueEmailVerification(user) {
+  if (!user || user.isActive === false || user.emailVerified !== false || !emailService.isConfigured()) {
+    return
+  }
+
+  const token = randomBytes(32).toString('base64url')
+  const tokenHash = hashToken(token)
+  const expiresAt = new Date(Date.now() + EMAIL_VERIFICATION_TTL_MS)
+
+  try {
+    const updateResult = await User.updateOne(
+      { _id: user._id, emailVerified: false },
+      {
+        $set: {
+          emailVerificationTokenHash: tokenHash,
+          emailVerificationExpires: expiresAt,
+        },
+      },
+    )
+    if (updateResult.matchedCount !== 1) {
+      return
+    }
+
+    const verificationUrl = new URL('/verify-email', process.env.CLIENT_URL || 'http://localhost:5173')
+    verificationUrl.hash = new URLSearchParams({ token }).toString()
+    await emailService.sendEmailVerificationEmail({
+      to: user.email,
+      verificationUrl: verificationUrl.toString(),
+    })
+  } catch (error) {
+    console.error('Email verification delivery failed.', error.name)
+    try {
+      await User.updateOne(
+        { _id: user._id, emailVerificationTokenHash: tokenHash },
+        { $unset: { emailVerificationTokenHash: 1, emailVerificationExpires: 1 } },
+      )
+    } catch (cleanupError) {
+      console.error('Email verification token cleanup failed.', cleanupError.name)
+    }
+  }
 }
 
 async function login(req, res) {
@@ -65,6 +119,14 @@ async function login(req, res) {
       return res.status(403).json({
         success: false,
         message: 'This account is inactive.',
+      })
+    }
+
+    if (user.emailVerified === false) {
+      return res.status(403).json({
+        success: false,
+        code: 'EMAIL_NOT_VERIFIED',
+        message: 'Please verify your email address before signing in.',
       })
     }
 
@@ -136,10 +198,8 @@ async function register(req, res) {
   try {
     const existingUser = await User.findOne({ email: normalizedEmail })
     if (existingUser) {
-      return res.status(409).json({
-        success: false,
-        message: 'An account with this email already exists.',
-      })
+      await issueEmailVerification(existingUser)
+      return sendRegistrationResponse(res)
     }
 
     const hashedPassword = await bcrypt.hash(password, BCRYPT_SALT_ROUNDS)
@@ -147,24 +207,14 @@ async function register(req, res) {
       name: normalizedName,
       email: normalizedEmail,
       password: hashedPassword,
+      emailVerified: false,
     })
 
-    return res.status(201).json({
-      success: true,
-      message: 'User registered successfully',
-      user: {
-        id: user.id,
-        name: user.name,
-        email: user.email,
-        role: user.role,
-      },
-    })
+    await issueEmailVerification(user)
+    return sendRegistrationResponse(res)
   } catch (error) {
     if (error.code === 11000) {
-      return res.status(409).json({
-        success: false,
-        message: 'An account with this email already exists.',
-      })
+      return sendRegistrationResponse(res)
     }
 
     console.error('User registration failed.', error.name)
@@ -180,6 +230,77 @@ function getCurrentUser(req, res) {
     success: true,
     user: req.user,
   })
+}
+
+async function verifyEmail(req, res) {
+  const { token } = req.body || {}
+  if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(token)) {
+    return res.status(400).json({
+      success: false,
+      message: INVALID_VERIFICATION_TOKEN_MESSAGE,
+    })
+  }
+
+  try {
+    const user = await User.findOneAndUpdate(
+      {
+        emailVerificationTokenHash: hashToken(token),
+        emailVerificationExpires: { $gt: new Date() },
+        emailVerified: false,
+      },
+      {
+        $set: { emailVerified: true },
+        $unset: { emailVerificationTokenHash: 1, emailVerificationExpires: 1 },
+      },
+      { runValidators: true },
+    )
+
+    if (!user) {
+      return res.status(400).json({
+        success: false,
+        message: INVALID_VERIFICATION_TOKEN_MESSAGE,
+      })
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: 'Email verified successfully. You can now sign in.',
+    })
+  } catch (error) {
+    console.error('Email verification failed.', error.name)
+    return res.status(500).json({
+      success: false,
+      message: 'Unable to verify this email at this time.',
+    })
+  }
+}
+
+async function resendVerification(req, res) {
+  if (!emailService.isConfigured()) {
+    return res.status(503).json({
+      success: false,
+      message: 'Email verification is temporarily unavailable because email delivery is not configured.',
+    })
+  }
+
+  const email = req.body?.email
+  if (typeof email !== 'string' || !EMAIL_PATTERN.test(email.trim().toLowerCase())) {
+    return sendVerificationResponse(res)
+  }
+
+  try {
+    const user = await User.findOne({ email: email.trim().toLowerCase() })
+    if (user && user.isActive !== false) {
+      await issueEmailVerification(user)
+    }
+    return sendVerificationResponse(res)
+  } catch (error) {
+    console.error('Verification email request failed.', error.name)
+    return res.status(500).json({
+      success: false,
+      message: 'Unable to process the verification email request at this time.',
+    })
+  }
 }
 
 async function forgotPassword(req, res) {
@@ -202,7 +323,7 @@ async function forgotPassword(req, res) {
     }
 
     const token = randomBytes(32).toString('base64url')
-    const tokenHash = hashResetToken(token)
+    const tokenHash = hashToken(token)
     const expiresAt = new Date(Date.now() + PASSWORD_RESET_TTL_MS)
     const updateResult = await User.updateOne(
       { _id: user._id },
@@ -267,7 +388,7 @@ async function resetPassword(req, res) {
     const passwordHash = await bcrypt.hash(newPassword, BCRYPT_SALT_ROUNDS)
     const user = await User.findOneAndUpdate(
       {
-        passwordResetTokenHash: hashResetToken(token),
+        passwordResetTokenHash: hashToken(token),
         passwordResetExpires: { $gt: new Date() },
         isActive: { $ne: false },
       },
@@ -365,5 +486,7 @@ module.exports = {
   getCurrentUser,
   login,
   register,
+  resendVerification,
   resetPassword,
+  verifyEmail,
 }

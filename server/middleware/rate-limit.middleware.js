@@ -79,10 +79,24 @@ const passwordResetRateLimit = createRateLimiter({
   message: 'Too many password reset attempts. Please try again later.',
 })
 
+const verificationEmailRateLimit = createRateLimiter({
+  windowMs: 60 * 60 * 1000,
+  max: 5,
+  message: 'Too many verification email requests. Please try again later.',
+})
+
+const verificationTokenRateLimit = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 10,
+  message: 'Too many email verification attempts. Please try again later.',
+})
+
 module.exports = {
   createRateLimiter,
   loginRateLimit,
   passwordResetRateLimit,
   passwordResetRequestRateLimit,
   registerRateLimit,
+  verificationEmailRateLimit,
+  verificationTokenRateLimit,
 }

@@ -4,15 +4,21 @@ import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { Button, ErrorNotice, Field } from '../components/ui'
 import { getErrorMessage } from '../utils/data'
 import { useAuth } from '../context/AuthContext'
+import api from '../services/api'
 
 export default function LoginPage() {
   const [values, setValues] = useState({ email: '', password: '' })
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
+  const [verificationRequired, setVerificationRequired] = useState(false)
+  const [resendLoading, setResendLoading] = useState(false)
+  const [resendError, setResendError] = useState('')
+  const [resendMessage, setResendMessage] = useState('')
   const { login } = useAuth()
   const navigate = useNavigate()
   const location = useLocation()
   const registered = location.state?.registered
+  const verificationRequested = location.state?.verificationRequested
   const sessionExpired = location.state?.sessionExpired
   const passwordReset = location.state?.passwordReset
   const passwordChanged = location.state?.passwordChanged
@@ -20,14 +26,32 @@ export default function LoginPage() {
   async function submit(event) {
     event.preventDefault()
     setError('')
+    setVerificationRequired(false)
+    setResendError('')
+    setResendMessage('')
     setLoading(true)
     try {
       await login({ email: values.email, password: values.password })
       navigate('/dashboard', { replace: true })
     } catch (requestError) {
       setError(getErrorMessage(requestError, 'Unable to sign in. Please try again.'))
+      setVerificationRequired(requestError.response?.data?.code === 'EMAIL_NOT_VERIFIED')
     } finally {
       setLoading(false)
+    }
+  }
+
+  async function resendVerification() {
+    setResendLoading(true)
+    setResendError('')
+    setResendMessage('')
+    try {
+      const { data } = await api.post('/auth/resend-verification', { email: values.email })
+      setResendMessage(data.message)
+    } catch (requestError) {
+      setResendError(getErrorMessage(requestError, 'Could not resend verification email. Please try again.'))
+    } finally {
+      setResendLoading(false)
     }
   }
 
@@ -49,6 +73,11 @@ export default function LoginPage() {
               <CheckCircle2 size={17} /> Account created. You can sign in now.
             </div>
           )}
+          {verificationRequested && (
+            <div className="mb-5 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm leading-6 text-emerald-800" role="status">
+              If an account can be created for this email, verification instructions will be sent. Check your inbox, or sign in and request another email.
+            </div>
+          )}
           {sessionExpired && (
             <div className="mb-5 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800" role="status">
               Your session has expired. Please sign in again.
@@ -61,7 +90,12 @@ export default function LoginPage() {
           )}
           <ErrorNotice message={error} />
           <form onSubmit={submit} className="space-y-5">
-            <Field label="Work email" type="email" autoComplete="email" placeholder="you@company.com" value={values.email} onChange={(event) => setValues({ ...values, email: event.target.value })} required />
+            <Field label="Work email" type="email" autoComplete="email" placeholder="you@company.com" value={values.email} onChange={(event) => {
+              setValues({ ...values, email: event.target.value })
+              setVerificationRequired(false)
+              setResendMessage('')
+              setResendError('')
+            }} required />
             <Field label="Password" type="password" autoComplete="current-password" placeholder="Enter your password" value={values.password} onChange={(event) => setValues({ ...values, password: event.target.value })} required />
             <p className="-mt-2 text-right text-sm">
               <Link to="/forgot-password" className="font-semibold text-indigo-600 hover:text-indigo-700">Forgot password?</Link>
@@ -71,6 +105,22 @@ export default function LoginPage() {
               {!loading && <ArrowRight size={17} />}
             </Button>
           </form>
+          {verificationRequired && (
+            <div className="mt-5 rounded-xl border border-amber-200 bg-amber-50 p-4">
+              <p className="text-sm leading-6 text-amber-900">Your email address must be verified before you can sign in.</p>
+              <ErrorNotice message={resendError} />
+              {resendMessage && <p className="mt-3 text-sm text-emerald-800" role="status">{resendMessage}</p>}
+              <Button
+                type="button"
+                variant="secondary"
+                className="mt-3 w-full"
+                disabled={resendLoading || !values.email}
+                onClick={resendVerification}
+              >
+                {resendLoading ? 'Sending...' : 'Resend verification email'}
+              </Button>
+            </div>
+          )}
           <p className="mt-7 text-center text-sm text-slate-500">
             New to TeamSync? <Link to="/register" className="font-semibold text-indigo-600 hover:text-indigo-700">Create an account</Link>
           </p>

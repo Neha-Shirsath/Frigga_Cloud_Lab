@@ -24,6 +24,19 @@ const userSchema = new mongoose.Schema(
       enum: ['member', 'admin', 'owner'],
       default: 'member',
     },
+    // Accounts predating verification stay accessible; registration explicitly sets false.
+    emailVerified: {
+      type: Boolean,
+      default: true,
+    },
+    emailVerificationTokenHash: {
+      type: String,
+      select: false,
+    },
+    emailVerificationExpires: {
+      type: Date,
+      select: false,
+    },
     authVersion: {
       type: Number,
       min: 0,
@@ -46,5 +59,6 @@ const userSchema = new mongoose.Schema(
 )
 
 userSchema.index({ passwordResetTokenHash: 1 }, { sparse: true })
+userSchema.index({ emailVerificationTokenHash: 1 }, { sparse: true })
 
 module.exports = mongoose.model('User', userSchema)

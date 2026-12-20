@@ -8,6 +8,7 @@ TeamSync is a MERN team collaboration platform for organizing teams and their ta
 ### Frontend
 
 - Register and sign in with email and password.
+- Verify a new email address and request a replacement verification email.
 - Recover a forgotten password by email and change a password from account settings.
 - Protected routes using JWT bearer authentication.
 - Workspace dashboard with team and task counts calculated from API data.
@@ -23,6 +24,7 @@ On startup, the client validates a stored JWT with `GET /api/auth/me` before ren
 ### Backend
 
 - User registration with bcrypt password hashing and JWT login.
+- New accounts require single-use email verification before login.
 - Password recovery using expiring, single-use reset tokens stored as hashes; password changes invalidate existing JWT sessions.
 - Optional SMTP email delivery for password reset links.
 - Team and membership APIs with owner authorization.
@@ -31,7 +33,7 @@ On startup, the client validates a stored JWT with `GET /api/auth/me` before ren
 - Notification API and best-effort notifications for task assignments/updates, new comments, and team member additions.
 - Health endpoint at `GET /api/health`.
 
-Registration is limited to 5 requests per client IP per hour, and login is limited to 10 requests per client IP per 15 minutes. Exceeded limits return HTTP 429 with a `Retry-After` header. Counters are stored in process memory, so they reset when the server restarts and are not shared across multiple server instances. When running behind a reverse proxy, configure Express `trust proxy` for the known proxy topology so client IPs are identified correctly; do not blindly trust forwarded headers.
+Registration and verification-email requests are limited to 5 per client IP per hour. Login and email-verification token attempts are limited to 10 per client IP per 15 minutes. Exceeded limits return HTTP 429 with a `Retry-After` header. Counters are stored in process memory, so they reset when the server restarts and are not shared across multiple server instances. When running behind a reverse proxy, configure Express `trust proxy` for the known proxy topology so client IPs are identified correctly; do not blindly trust forwarded headers.
 
 The notification API is backend-only; the current frontend does not have a notification screen.
 
@@ -209,7 +211,7 @@ node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
 
 The example JWT value is intentionally a placeholder and is rejected at startup. `PORT` and `CLIENT_URL` are optional; they default to `5000` and `http://localhost:5173`. `CLIENT_URL` must be an origin without a path. Startup validates configuration before connecting or listening, and MongoDB errors are logged without printing connection strings or secret values.
 
-Password recovery email delivery is optional for local development. Configure all of `SMTP_HOST`, `SMTP_USER`, `SMTP_PASSWORD`, and `EMAIL_FROM` to enable it; `SMTP_PORT` defaults to `587`, and `SMTP_SECURE` defaults to `true` only when the port is `465`. If SMTP is not configured, the application starts normally but password-recovery requests return HTTP 503. Partial or invalid SMTP configuration is rejected during startup. Use credentials from a trusted SMTP server or local development mail catcher, and place real credentials only in the ignored `server/.env`.
+Password recovery and verification email delivery are optional for local development. Configure all of `SMTP_HOST`, `SMTP_USER`, `SMTP_PASSWORD`, and `EMAIL_FROM` to enable them; `SMTP_PORT` defaults to `587`, and `SMTP_SECURE` defaults to `true` only when the port is `465`. If SMTP is not configured, the application starts normally, new registrations remain unverified, and email resend requests return HTTP 503. Partial or invalid SMTP configuration is rejected during startup. Use credentials from a trusted SMTP server or local development mail catcher, and place real credentials only in the ignored `server/.env`.
 
 Put real settings only in the ignored `server/.env`; never commit that file. The repository `.gitignore` excludes `.env` files while allowing `.env.example`.
 
@@ -224,6 +226,19 @@ The login page links to a generic password-recovery form. Requests for registere
 | PATCH | `/api/auth/change-password` | Authenticated; accepts `{ "currentPassword": "...", "newPassword": "..." }` |
 
 Use the Forgot Password link to request a reset email, then open its link to set a new password. Authenticated users can change their password from **Settings**. SMTP credentials and reset tokens are never returned by the API or written to application logs. If email delivery fails, the response remains generic and the newly created token is removed.
+
+## Email verification
+
+New registrations are created with `emailVerified: false`. If SMTP is configured, TeamSync sends a verification link containing a cryptographically random token; the database stores only its SHA-256 hash, and the token expires after 24 hours. Verification consumes the token atomically. Resending replaces the previous token, and verified accounts are not sent further verification links. Verification tokens are placed in the URL fragment and removed from the address bar before the API call.
+
+Login is allowed only after a correct password is supplied and the account is verified. An unverified account receives HTTP 403 with code `EMAIL_NOT_VERIFIED`; the login page offers a resend action. Registration and resend responses are generic to avoid revealing whether an email already has an account. SMTP delivery failures leave the account unverified and do not expose tokens or mail credentials. Accounts that existed before this feature are treated as verified for backward compatibility; new registrations explicitly start unverified.
+
+| Method | Endpoint | Access / purpose |
+| --- | --- | --- |
+| POST | `/api/auth/verify-email` | Public; accepts `{ "token": "..." }` |
+| POST | `/api/auth/resend-verification` | Public; accepts `{ "email": "..." }`, returns a generic response |
+
+After registering, open the verification email and then sign in. If the email does not arrive, use the login form with the correct account credentials and select **Resend verification email**. The same SMTP settings documented above are used for both verification and password recovery.
 
 ## MongoDB transaction requirements
 
@@ -308,7 +323,7 @@ npm run lint
 npm run build
 ```
 
-The backend tests use `node:test` and send HTTP requests to an ephemeral local Express server. Unit/API tests stub Mongoose model methods and do not require MongoDB. Frontend component tests use Vitest, jsdom, and React Testing Library; they cover authentication forms and session expiry, password recovery/change, protected routes, dashboard summaries and empty/error/loading states, and task CRUD controls, permissions, pagination, filtering, and API errors.
+The backend tests use `node:test` and send HTTP requests to an ephemeral local Express server. Unit/API tests stub Mongoose model methods and do not require MongoDB. Frontend component tests use Vitest, jsdom, and React Testing Library; they cover authentication forms, verification and resend, session expiry, password recovery/change, protected routes, dashboard summaries and empty/error/loading states, and task CRUD controls, permissions, pagination, filtering, and API errors.
 
 The optional MongoDB integration workflow executes actual model queries, aggregation, transaction rollback, task/team deletion, and member removal with task unassignment. It is skipped unless `MONGODB_TEST_URI` is explicitly set, and it refuses any database name other than `teamsync_test`. The deployment must support transactions (a replica set or `mongos`):
 
@@ -333,8 +348,8 @@ Get-ChildItem -Recurse -Filter '*.js' |
 
 ## Testing performed
 
-- Backend unit/API suite: 22 passed; optional real-MongoDB integration test skipped because `MONGODB_TEST_URI` was not configured.
-- Frontend component suite: 22 passed.
+- Backend unit/API suite: 26 passed; optional real-MongoDB integration test skipped because `MONGODB_TEST_URI` was not configured.
+- Frontend component suite: 26 passed.
 - Frontend ESLint and production build both passed.
 - Backend JavaScript syntax checks pass.
 - The live health endpoint returned HTTP 200.
@@ -352,11 +367,13 @@ All protected endpoints require `Authorization: Bearer <JWT>`. JSON requests use
 | Area | Method | Endpoint | Access / purpose |
 | --- | --- | --- | --- |
 | Health | GET | `/api/health` | API status |
-| Auth | POST | `/api/auth/register` | Register with `name`, `email`, and `password` |
+| Auth | POST | `/api/auth/register` | Request registration with `name`, `email`, and `password`; returns a generic verification response |
 | Auth | POST | `/api/auth/login` | Sign in with `email` and `password`; returns a JWT |
 | Auth | POST | `/api/auth/forgot-password` | Request a generic password reset response by email |
 | Auth | POST | `/api/auth/reset-password` | Consume a reset token and set a new password |
 | Auth | PATCH | `/api/auth/change-password` | Change password with the current password; requires authentication |
+| Auth | POST | `/api/auth/verify-email` | Verify an account using a single-use token |
+| Auth | POST | `/api/auth/resend-verification` | Request verification instructions with a generic response |
 | Auth | GET | `/api/auth/me` | Current authenticated profile |
 | Dashboard | GET | `/api/dashboard/summary` | Authenticated team/task counts and recently updated tasks |
 | Teams | GET, POST | `/api/teams` | List accessible teams; create a team |

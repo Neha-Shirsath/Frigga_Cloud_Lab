@@ -18,8 +18,7 @@ function createEmailService({ mailer = nodemailer, environment = process.env } =
     )
   }
 
-  async function sendPasswordResetEmail({ to, resetUrl }) {
-    const configuration = getConfiguration()
+  function getTransport(configuration) {
     if (!isConfigured()) {
       const error = new Error('SMTP is not configured.')
       error.code = 'SMTP_NOT_CONFIGURED'
@@ -38,7 +37,12 @@ function createEmailService({ mailer = nodemailer, environment = process.env } =
       })
     }
 
-    await transport.sendMail({
+    return transport
+  }
+
+  async function sendPasswordResetEmail({ to, resetUrl }) {
+    const configuration = getConfiguration()
+    await getTransport(configuration).sendMail({
       from: configuration.from,
       to,
       subject: 'Reset your TeamSync password',
@@ -50,7 +54,21 @@ function createEmailService({ mailer = nodemailer, environment = process.env } =
     })
   }
 
-  return { isConfigured, sendPasswordResetEmail }
+  async function sendEmailVerificationEmail({ to, verificationUrl }) {
+    const configuration = getConfiguration()
+    await getTransport(configuration).sendMail({
+      from: configuration.from,
+      to,
+      subject: 'Verify your TeamSync email',
+      text: [
+        'We received a request to verify this email address for TeamSync.',
+        `Use this link within 24 hours: ${verificationUrl}`,
+        'If you did not create a TeamSync account, you can ignore this email.',
+      ].join('\n\n'),
+    })
+  }
+
+  return { isConfigured, sendEmailVerificationEmail, sendPasswordResetEmail }
 }
 
 module.exports = { ...createEmailService(), createEmailService }

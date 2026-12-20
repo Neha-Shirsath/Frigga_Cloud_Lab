@@ -4,12 +4,14 @@ const test = require('node:test')
 const bcrypt = require('bcryptjs')
 const jwt = require('jsonwebtoken')
 const app = require('../app')
+const emailService = require('../services/email.service')
 const User = require('../models/User')
 
 test('auth routes allow normal requests, enforce separate limits, and leave other routes available', async (t) => {
   const previousJwtSecret = process.env.JWT_SECRET
   const originalFindOne = User.findOne
   const originalCreate = User.create
+  const originalEmailConfigured = emailService.isConfigured
   let createdRegistration
   const testSecret = 'teamsync-rate-limit-test-secret'
   const password = 'test-password-123'
@@ -28,6 +30,7 @@ test('auth routes allow normal requests, enforce separate limits, and leave othe
       return Promise.resolve(null).then(resolve, reject)
     },
   })
+  emailService.isConfigured = () => false
   User.create = async (user) => {
     createdRegistration = user
     return {
@@ -47,6 +50,7 @@ test('auth routes allow normal requests, enforce separate limits, and leave othe
     })
     User.findOne = originalFindOne
     User.create = originalCreate
+    emailService.isConfigured = originalEmailConfigured
     if (previousJwtSecret === undefined) {
       delete process.env.JWT_SECRET
     } else {
@@ -73,10 +77,10 @@ test('auth routes allow normal requests, enforce separate limits, and leave othe
     role: 'admin',
     owner: loginUser.id,
   })
-  assert.equal(registration.response.status, 201)
+  assert.equal(registration.response.status, 202)
   assert.equal(registration.data.success, true)
-  assert.equal(registration.data.user.role, 'member')
-  assert.deepEqual(Object.keys(createdRegistration).sort(), ['email', 'name', 'password'])
+  assert.equal(createdRegistration.emailVerified, false)
+  assert.deepEqual(Object.keys(createdRegistration).sort(), ['email', 'emailVerified', 'name', 'password'])
 
   for (let attempt = 2; attempt <= 5; attempt += 1) {
     const result = await post('/api/auth/register', {})

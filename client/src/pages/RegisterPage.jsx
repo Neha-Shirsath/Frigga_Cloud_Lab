@@ -18,7 +18,7 @@ export default function RegisterPage() {
     setLoading(true)
     try {
       await register(values)
-      navigate('/login', { replace: true, state: { registered: true } })
+      navigate('/login', { replace: true, state: { verificationRequested: true } })
     } catch (requestError) {
       setError(getErrorMessage(requestError, 'Unable to create your account.'))
     } finally {

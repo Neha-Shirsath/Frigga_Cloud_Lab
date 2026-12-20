@@ -2,7 +2,7 @@ const assert = require('node:assert/strict')
 const test = require('node:test')
 const { createEmailService } = require('../services/email.service')
 
-test('email service sends reset instructions through configured SMTP', async () => {
+test('email service sends password and verification emails through configured SMTP', async () => {
   const sentMessages = []
   const transportOptions = []
   const mailer = {
@@ -31,6 +31,10 @@ test('email service sends reset instructions through configured SMTP', async () 
     to: 'user@example.test',
     resetUrl: 'https://teamsync.example.test/reset-password#token=test-reset-token',
   })
+  await service.sendEmailVerificationEmail({
+    to: 'user@example.test',
+    verificationUrl: 'https://teamsync.example.test/verify-email#token=test-verification-token',
+  })
 
   assert.equal(transportOptions.length, 1)
   assert.deepEqual(transportOptions[0], {
@@ -39,10 +43,12 @@ test('email service sends reset instructions through configured SMTP', async () 
     secure: false,
     auth: { user: 'smtp-user', pass: 'smtp-password' },
   })
-  assert.equal(sentMessages.length, 1)
+  assert.equal(sentMessages.length, 2)
   assert.equal(sentMessages[0].to, 'user@example.test')
   assert.match(sentMessages[0].text, /test-reset-token/)
   assert.equal(Object.hasOwn(sentMessages[0], 'html'), false)
+  assert.equal(sentMessages[1].subject, 'Verify your TeamSync email')
+  assert.match(sentMessages[1].text, /test-verification-token/)
 })
 
 test('email service fails explicitly when SMTP delivery is not configured', async () => {
@@ -50,6 +56,10 @@ test('email service fails explicitly when SMTP delivery is not configured', asyn
   assert.equal(service.isConfigured(), false)
   await assert.rejects(
     service.sendPasswordResetEmail({ to: 'user@example.test', resetUrl: 'https://example.test/reset' }),
+    (error) => error.code === 'SMTP_NOT_CONFIGURED',
+  )
+  await assert.rejects(
+    service.sendEmailVerificationEmail({ to: 'user@example.test', verificationUrl: 'https://example.test/verify' }),
     (error) => error.code === 'SMTP_NOT_CONFIGURED',
   )
 })

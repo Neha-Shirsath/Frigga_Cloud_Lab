@@ -77,7 +77,7 @@ describe('authentication forms and protected routes', () => {
     expect(screen.getByRole('heading', { name: 'Sign in to your workspace' })).toBeInTheDocument()
   })
 
-  it('registers an account and shows the registered confirmation on login', async () => {
+  it('registers an account and directs the user to verify their email', async () => {
     const post = vi.spyOn(api, 'post').mockResolvedValue({
       data: { success: true, user },
     })
@@ -88,7 +88,10 @@ describe('authentication forms and protected routes', () => {
     fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'password-123' } })
     fireEvent.click(screen.getByRole('button', { name: 'Create account' }))
 
-    expect(await screen.findByText('Account created. You can sign in now.')).toBeInTheDocument()
+    await waitFor(() => {
+      expect(screen.getByTestId('current-location')).toHaveTextContent('/login')
+    })
+    expect(screen.getByText(/verification instructions will be sent/)).toBeInTheDocument()
     expect(post).toHaveBeenCalledWith('/auth/register', {
       name: user.name,
       email: user.email,
@@ -99,7 +102,7 @@ describe('authentication forms and protected routes', () => {
 
   it('shows registration errors on the form', async () => {
     vi.spyOn(api, 'post').mockRejectedValue({
-      response: { data: { message: 'An account with this email already exists.' } },
+      response: { data: { message: 'Unable to register user at this time.' } },
     })
     renderWithProviders(<AuthFormRoutes />, { route: '/register' })
 
@@ -108,7 +111,35 @@ describe('authentication forms and protected routes', () => {
     fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'password-123' } })
     fireEvent.click(screen.getByRole('button', { name: 'Create account' }))
 
-    expect(await screen.findByRole('alert')).toHaveTextContent('already exists')
+    expect(await screen.findByRole('alert')).toHaveTextContent('Unable to register user')
+  })
+
+  it('offers verification resend after the server rejects an unverified login', async () => {
+    const post = vi.spyOn(api, 'post').mockImplementation((path) => {
+      if (path === '/auth/login') {
+        return Promise.reject({
+          response: {
+            data: {
+              code: 'EMAIL_NOT_VERIFIED',
+              message: 'Please verify your email address before signing in.',
+            },
+          },
+        })
+      }
+      return Promise.resolve({
+        data: { message: 'If an account exists and needs verification, verification instructions will be sent.' },
+      })
+    })
+    renderWithProviders(<AuthFormRoutes />, { route: '/login' })
+
+    fillLoginForm()
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }))
+
+    expect(await screen.findByRole('button', { name: 'Resend verification email' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Resend verification email' }))
+
+    expect(await screen.findByText(/If an account exists and needs verification/)).toBeInTheDocument()
+    expect(post).toHaveBeenNthCalledWith(2, '/auth/resend-verification', { email: user.email })
   })
 
   it('redirects unauthenticated visits to protected routes to login', async () => {
