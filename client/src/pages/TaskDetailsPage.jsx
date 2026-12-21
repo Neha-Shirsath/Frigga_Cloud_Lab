@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
-import { ArrowLeft, CalendarDays, CheckCircle2, MessageSquare, Send, UserRound } from 'lucide-react'
+import { ArrowLeft, CalendarDays, Check, CheckCircle2, Edit3, MessageSquare, Send, Trash2, UserRound, X } from 'lucide-react'
 import { Link, useParams } from 'react-router-dom'
 import { Button, EmptyState, ErrorNotice, Field, LoadingState, PaginationControls, RetryState, StatusBadge, TextAreaField } from '../components/ui'
+import { useAuth } from '../context/AuthContext'
 import api from '../services/api'
 import { formatDate, getErrorMessage, getId, initials } from '../utils/data'
 
@@ -11,7 +12,9 @@ export default function TaskDetailsPage() {
 }
 
 function TaskDetailsContent({ taskId }) {
+  const { user } = useAuth()
   const [task, setTask] = useState(null)
+  const [team, setTeam] = useState(null)
   const [comments, setComments] = useState([])
   const [commentText, setCommentText] = useState('')
   const [commentSearchDraft, setCommentSearchDraft] = useState('')
@@ -24,6 +27,12 @@ function TaskDetailsContent({ taskId }) {
   const [posting, setPosting] = useState(false)
   const [error, setError] = useState('')
   const [commentsError, setCommentsError] = useState('')
+  const [commentMutationError, setCommentMutationError] = useState('')
+  const [commentSuccess, setCommentSuccess] = useState('')
+  const [editingCommentId, setEditingCommentId] = useState('')
+  const [editContent, setEditContent] = useState('')
+  const [savingCommentId, setSavingCommentId] = useState('')
+  const [deletingCommentId, setDeletingCommentId] = useState('')
 
   useEffect(() => {
     let active = true
@@ -34,6 +43,11 @@ function TaskDetailsContent({ taskId }) {
         const { data } = await api.get(`/tasks/${taskId}`)
         if (active) {
           setTask(data.task)
+          const currentTeamId = getId(data.task?.team)
+          if (currentTeamId) {
+            const teamResponse = await api.get(`/teams/${currentTeamId}`)
+            if (active) setTeam(teamResponse.data.team)
+          }
         }
       } catch (requestError) {
         if (active) setError(getErrorMessage(requestError, 'Could not load task details.'))
@@ -96,15 +110,78 @@ function TaskDetailsContent({ taskId }) {
     if (!commentText.trim()) return
     setPosting(true)
     setError('')
+    setCommentMutationError('')
+    setCommentSuccess('')
     try {
       await api.post(`/tasks/${taskId}/comments`, { content: commentText.trim() })
       setCommentText('')
       setCommentPage(1)
       setCommentReloadKey((current) => current + 1)
+      setCommentSuccess('Comment added.')
     } catch (requestError) {
       setError(getErrorMessage(requestError, 'Could not add your comment.'))
     } finally {
       setPosting(false)
+    }
+  }
+
+  const currentUserId = getId(user)
+  const isTeamOwner = Boolean(team && getId(team.owner) === currentUserId)
+
+  function startEditing(comment) {
+    setCommentMutationError('')
+    setCommentSuccess('')
+    setEditingCommentId(getId(comment))
+    setEditContent(comment.content)
+  }
+
+  function cancelEditing() {
+    setEditingCommentId('')
+    setEditContent('')
+    setSavingCommentId('')
+  }
+
+  async function saveComment(comment) {
+    const commentId = getId(comment)
+    if (savingCommentId || !editContent.trim()) return
+    setSavingCommentId(commentId)
+    setCommentMutationError('')
+    setCommentSuccess('')
+    try {
+      const { data } = await api.patch(`/comments/${commentId}`, { content: editContent.trim() })
+      setComments((current) => current.map((item) => (
+        getId(item) === commentId ? data.comment : item
+      )))
+      setEditingCommentId('')
+      setEditContent('')
+      setCommentSuccess('Comment updated.')
+    } catch (requestError) {
+      setCommentMutationError(getErrorMessage(requestError, 'Could not update this comment.'))
+    } finally {
+      setSavingCommentId('')
+    }
+  }
+
+  async function deleteComment(comment) {
+    const commentId = getId(comment)
+    if (deletingCommentId) return
+    if (!window.confirm('Delete this comment? This cannot be undone.')) return
+    setDeletingCommentId(commentId)
+    setCommentMutationError('')
+    setCommentSuccess('')
+    try {
+      await api.delete(`/comments/${commentId}`)
+      setComments((current) => current.filter((item) => getId(item) !== commentId))
+      setCommentPagination((current) => ({
+        ...current,
+        totalItems: Math.max(0, current.totalItems - 1),
+      }))
+      if (comments.length === 1 && commentPage > 1) setCommentPage((current) => current - 1)
+      setCommentSuccess('Comment deleted.')
+    } catch (requestError) {
+      setCommentMutationError(getErrorMessage(requestError, 'Could not delete this comment.'))
+    } finally {
+      setDeletingCommentId('')
     }
   }
 
@@ -167,6 +244,8 @@ function TaskDetailsContent({ taskId }) {
                   setCommentPage(1)
                 }}>Clear</Button>}
               </form>
+              <ErrorNotice message={commentMutationError} onDismiss={() => setCommentMutationError('')} />
+              {commentSuccess && <p className="mb-4 text-sm text-emerald-700" role="status">{commentSuccess}</p>}
               {commentsLoading ? <LoadingState label="Loading comments..." /> : commentsError ? (
                 <RetryState title="Comments could not be loaded" message={commentsError} onRetry={reloadComments} />
               ) : comments.length ? (
@@ -179,7 +258,63 @@ function TaskDetailsContent({ taskId }) {
                           <span className="text-sm font-semibold text-slate-800">{comment.author?.name || 'Team member'}</span>
                           <span className="text-xs text-slate-400">{comment.createdAt ? new Date(comment.createdAt).toLocaleString() : ''}</span>
                         </div>
-                        <p className="mt-1 whitespace-pre-wrap text-sm leading-6 text-slate-600">{comment.content}</p>
+                        {editingCommentId === getId(comment) ? (
+                          <div className="mt-2">
+                            <TextAreaField
+                              aria-label="Edit comment"
+                              value={editContent}
+                              onChange={(event) => setEditContent(event.target.value)}
+                              rows={3}
+                              maxLength={2000}
+                              required
+                              autoFocus
+                            />
+                            <div className="mt-2 flex justify-end gap-2">
+                              <Button
+                                type="button"
+                                variant="secondary"
+                                onClick={cancelEditing}
+                                disabled={savingCommentId === getId(comment)}
+                              >
+                                <X size={15} /> Cancel
+                              </Button>
+                              <Button
+                                type="button"
+                                onClick={() => saveComment(comment)}
+                                disabled={savingCommentId === getId(comment) || !editContent.trim()}
+                              >
+                                <Check size={15} /> {savingCommentId === getId(comment) ? 'Saving...' : 'Save'}
+                              </Button>
+                            </div>
+                          </div>
+                        ) : (
+                          <>
+                            <p className="mt-1 whitespace-pre-wrap text-sm leading-6 text-slate-600">{comment.content}</p>
+                            {(getId(comment.author) === currentUserId || isTeamOwner) && (
+                              <div className="mt-2 flex gap-2">
+                                {getId(comment.author) === currentUserId && (
+                                  <button
+                                    type="button"
+                                    onClick={() => startEditing(comment)}
+                                    className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-semibold text-indigo-600 hover:bg-indigo-50"
+                                    aria-label="Edit comment"
+                                  >
+                                    <Edit3 size={13} /> Edit
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => deleteComment(comment)}
+                                  disabled={Boolean(deletingCommentId)}
+                                  className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-semibold text-rose-600 hover:bg-rose-50 disabled:opacity-50"
+                                  aria-label={deletingCommentId === getId(comment) ? 'Deleting comment' : 'Delete comment'}
+                                >
+                                  <Trash2 size={13} /> {deletingCommentId === getId(comment) ? 'Deleting...' : 'Delete'}
+                                </button>
+                              </div>
+                            )}
+                          </>
+                        )}
                       </div>
                     </article>
                   ))}

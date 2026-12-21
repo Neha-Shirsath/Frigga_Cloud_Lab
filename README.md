@@ -15,7 +15,7 @@ TeamSync is a MERN team collaboration platform for organizing teams and their ta
 - Create, view, update, and delete teams; search users, invite members, and transfer ownership.
 - Review, accept, decline, and cancel pending team invitations.
 - Create, view, update, assign, and delete team tasks.
-- View task details and list or add task comments.
+- View task details and list, add, edit, or delete task comments.
 - Responsive layouts, loading indicators, empty states, and API error messages.
 
 The browser stores the JWT in `sessionStorage` and clears it when the user signs out. Browser storage is accessible to JavaScript and is not an XSS-proof token store.
@@ -30,7 +30,7 @@ On startup, the client validates a stored JWT with `GET /api/auth/me` before ren
 - Optional SMTP email delivery for password reset, verification, and team invitations.
 - Team and membership APIs with owner authorization, expiring invitations, and transactional ownership transfer.
 - Team-scoped task management and assignment.
-- Team-scoped comment API with author/owner permissions.
+- Team-scoped comment API: comment authors can edit or delete their comments, and team owners can also delete comments.
 - Notification API and best-effort notifications for task assignments/updates, new comments, and team member additions.
 - Health endpoint at `GET /api/health`.
 
@@ -166,6 +166,15 @@ Example response:
 ```
 
 For compatibility, requests to either list endpoint with no query parameters also include the legacy `tasks` or `comments` array, respectively. That alias contains only the default first page; clients should use `data` and the pagination metadata for complete listings.
+
+Comment content is trimmed, must not be empty, and is limited to 2,000 characters. Authenticated team members can create and list comments for accessible tasks. Only the original author can edit a comment; the original author or current team owner can delete one. Both mutation endpoints validate access through the comment's task and team, and reject comments whose stored team does not match the task's current team. The task discussion UI exposes only the actions allowed for the current user, edits inline, and asks for confirmation before deleting.
+
+```text
+PATCH  /api/comments/<commentId>   { "content": "Updated comment" }
+DELETE /api/comments/<commentId>
+```
+
+Editing and deleting comments do not generate notifications. Existing new-comment notifications remain unchanged; they link to the related task, so deleting a comment does not leave a notification pointing to a removed comment.
 
 ## Project structure
 
