@@ -127,6 +127,7 @@ test('team, task, and comment authorization uses authenticated identity and reso
     [secondMemberCommentId, makeDocument({ _id: secondMemberCommentId, content: 'Second member comment', task: commentTaskId, team: teamId, author: secondMemberId })],
   ])
   const created = { team: null, task: null, comment: null, teamMemberUpdateCalls: 0 }
+  created.notifications = []
   const session = {
     async withTransaction(callback) {
       return callback()
@@ -190,7 +191,10 @@ test('team, task, and comment authorization uses authenticated identity and reso
   }
   Comment.deleteMany = async () => ({ deletedCount: 0 })
   Invitation.deleteMany = async () => ({ deletedCount: 0 })
-  Notification.create = async (values) => values
+  Notification.create = async (values) => {
+    created.notifications.push(values)
+    return values
+  }
   Notification.deleteMany = async () => ({ deletedCount: 0 })
 
   const server = app.listen(0, '127.0.0.1')
@@ -341,22 +345,68 @@ test('team, task, and comment authorization uses authenticated identity and reso
   assert.equal(created.comment.author, memberId)
   assert.equal(created.comment.task, commentTask._id)
   assert.equal(created.comment.team, teamId)
+  const notificationsBeforeCommentMutations = created.notifications.length
   const authorUpdate = await request(memberId, 'PATCH', `/api/comments/${memberCommentId}`, {
     content: 'Updated by author',
-    author: ownerId,
   })
   assert.equal(authorUpdate.response.status, 200)
   assert.equal(comments.get(memberCommentId).author, memberId)
+  assert.equal(comments.get(memberCommentId).content, 'Updated by author')
   const otherMemberCommentUpdate = await request(secondMemberId, 'PATCH', `/api/comments/${memberCommentId}`, {
     content: 'Unauthorized edit',
   })
   assert.equal(otherMemberCommentUpdate.response.status, 403)
+  const invalidCommentIdEdit = await request(memberId, 'PATCH', '/api/comments/not-an-id', { content: 'Valid content' })
+  const invalidCommentIdDelete = await request(memberId, 'DELETE', '/api/comments/not-an-id')
+  const emptyCommentEdit = await request(memberId, 'PATCH', `/api/comments/${memberCommentId}`, { content: '  ' })
+  const longCommentEdit = await request(memberId, 'PATCH', `/api/comments/${memberCommentId}`, { content: 'x'.repeat(2001) })
+  const spoofedCommentEdit = await request(memberId, 'PATCH', `/api/comments/${memberCommentId}`, {
+    content: 'Changed content',
+    author: ownerId,
+  })
+  assert.equal(invalidCommentIdEdit.response.status, 400)
+  assert.equal(invalidCommentIdDelete.response.status, 400)
+  assert.equal(emptyCommentEdit.response.status, 400)
+  assert.equal(longCommentEdit.response.status, 400)
+  assert.equal(spoofedCommentEdit.response.status, 400)
   const otherMemberCommentDelete = await request(secondMemberId, 'DELETE', `/api/comments/${memberCommentId}`)
   assert.equal(otherMemberCommentDelete.response.status, 403)
+  const deletedComment = await request(memberId, 'DELETE', `/api/comments/${memberCommentId}`)
+  assert.equal(deletedComment.response.status, 200)
+  comments.delete(memberCommentId)
+  const editDeletedComment = await request(memberId, 'PATCH', `/api/comments/${memberCommentId}`, {
+    content: 'No longer present',
+  })
+  const deleteDeletedComment = await request(memberId, 'DELETE', `/api/comments/${memberCommentId}`)
+  assert.equal(editDeletedComment.response.status, 404)
+  assert.equal(deleteDeletedComment.response.status, 404)
   const authorCommentDelete = await request(secondMemberId, 'DELETE', `/api/comments/${secondMemberCommentId}`)
   assert.equal(authorCommentDelete.response.status, 200)
-  const ownerCommentDelete = await request(ownerId, 'DELETE', `/api/comments/${memberCommentId}`)
+  const ownerModeratedComment = makeDocument({
+    _id: '507f1f77bcf86cd799439043',
+    content: 'Owner moderation target',
+    task: commentTaskId,
+    team: teamId,
+    author: memberId,
+  })
+  comments.set(ownerModeratedComment._id, ownerModeratedComment)
+  const ownerCommentDelete = await request(ownerId, 'DELETE', `/api/comments/${ownerModeratedComment._id}`)
   assert.equal(ownerCommentDelete.response.status, 200)
+  assert.equal(created.notifications.length, notificationsBeforeCommentMutations)
+  const mismatchedTeamComment = makeDocument({
+    _id: '507f1f77bcf86cd799439044',
+    content: 'Comment with mismatched team reference',
+    task: commentTaskId,
+    team: otherTeamId,
+    author: memberId,
+  })
+  comments.set(mismatchedTeamComment._id, mismatchedTeamComment)
+  const editMismatchedTeamComment = await request(memberId, 'PATCH', `/api/comments/${mismatchedTeamComment._id}`, {
+    content: 'Attempt to edit mismatched comment',
+  })
+  const deleteMismatchedTeamComment = await request(memberId, 'DELETE', `/api/comments/${mismatchedTeamComment._id}`)
+  assert.equal(editMismatchedTeamComment.response.status, 404)
+  assert.equal(deleteMismatchedTeamComment.response.status, 404)
   const invalidCommentTask = await request(memberId, 'GET', '/api/tasks/not-an-object-id/comments')
   assert.equal(invalidCommentTask.response.status, 400)
   const missingCommentTask = await request(memberId, 'GET', '/api/tasks/507f1f77bcf86cd799439099/comments')

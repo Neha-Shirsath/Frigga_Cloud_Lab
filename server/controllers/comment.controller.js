@@ -260,7 +260,20 @@ async function getTaskComments(req, res) {
 }
 
 async function updateComment(req, res) {
-  const contentError = validateContent(req.body?.content)
+  if (
+    !req.body ||
+    typeof req.body !== 'object' ||
+    Array.isArray(req.body) ||
+    Object.keys(req.body).length !== 1 ||
+    !Object.hasOwn(req.body, 'content')
+  ) {
+    return res.status(400).json({
+      success: false,
+      message: 'Provide only the comment content to update.',
+    })
+  }
+
+  const contentError = validateContent(req.body.content)
   if (contentError) {
     return res.status(400).json({ success: false, message: contentError })
   }
