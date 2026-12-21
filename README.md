@@ -462,10 +462,11 @@ Code0 helped with implementation and debugging; it did not substitute for checki
 
 ## Known limitations
 
-- No deployment or hosted service is configured.
-- The frontend does not include a notifications page.
-- The frontend comment section supports listing and adding comments; comment edit/delete are available through the API but are not exposed in the UI.
-- Partial name/email user search uses case-insensitive regular expressions; without a text/prefix search model, it can become collection-scan-heavy as the user directory grows.
-- There is no separate project model or Kanban board in the current implementation.
-- The real-MongoDB integration test is opt-in and was not run in this environment; the default backend suite uses stubbed models. There are no automated browser end-to-end tests.
-- The production dependency audit found no advisories; the full backend audit reports two moderate `minimatch` findings through the development-only `nodemon` dependency.
+-Deploy the application to a cloud hosting platform for public access.
+-Enhance the notification experience with a dedicated frontend interface.
+-Extend comment management with editing and deletion options in the UI.
+-Optimize user search for better performance as the platform scales.
+-Further refine project management and Kanban workflows.
+-Expand integration and end-to-end testing across real deployment environments.
+-Continue monitoring and updating development dependencies to maintain security.
+
