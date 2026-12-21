@@ -462,11 +462,11 @@ Code0 helped with implementation and debugging; it did not substitute for checki
 
 ## Known limitations
 
--Deploy the application to a cloud hosting platform for public access.
--Enhance the notification experience with a dedicated frontend interface.
--Extend comment management with editing and deletion options in the UI.
--Optimize user search for better performance as the platform scales.
--Further refine project management and Kanban workflows.
--Expand integration and end-to-end testing across real deployment environments.
--Continue monitoring and updating development dependencies to maintain security.
+- Deploy the application to a cloud hosting platform for public access.
+- Enhance the notification experience with a dedicated frontend interface.
+- Extend comment management with editing and deletion options.
+- Optimize user search for improved performance and scalability.
+- Further refine project management and Kanban workflows.
+- Expand integration and end-to-end testing.
+- Continue monitoring and updating dependencies to maintain security.
 
